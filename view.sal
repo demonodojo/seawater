@@ -1,0 +1,495 @@
+# seawater/view.sal — motor de plantillas (estilo ERB/Liquid) sobre un contexto JSON.
+#
+#   {{ post.title }}            valor con escape HTML       {{{ post.html }}}   valor sin escape
+#   {{ name | upcase }}         filtros: upcase downcase capitalize length truncate:N default:"x"
+#                               url_encode json br (saltos de línea -> <br>) raw
+#   {% if post.published %} ... {% elsif x == "y" %} ... {% else %} ... {% end %}
+#   {% unless errors %} ... {% end %}
+#   {% each posts as p %} {{ p.title }} {{ @index }} {{ @index1 }} {% end %}
+#   {% render "posts/_form" %}                 parcial: app/views/posts/_form.html.tpl
+#   {# comentario #}
+#   {{{ yield }}}                              (en layouts) el cuerpo de la vista
+#
+# Verdad: false, null, "", 0, array/objeto vacío y rutas inexistentes son falsos.
+# Las llaves de la plantilla se escriben con char_to_str(123/125) para no chocar con las cadenas sal.
+
+import "util.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/fsx.sal"
+
+# d: documento JSON; names/nodes/idxs: pila de variables de `each`; root_dir: carpeta de vistas.
+struct TplEnv
+    d: JsonDoc
+    root: Int
+    names: List[String]
+    nodes: List[Int]
+    idxs: List[Int]
+    yield_body: String
+    views_dir: String
+    depth: Int
+
+init TplEnv(ctx_json: &String, yield_body: String, views_dir: &String) ! alloc
+    d = json_parse(ctx_json)
+    root = 0 - 1
+    if json_ok(&d) != 0
+        root = json_root(&d)
+    TplEnv(d, root, List.new[String](), List.new[Int](), List.new[Int](), yield_body, views_dir.clone(), 0)
+
+method TplEnv.node_text(&self, n: Int) -> String ! alloc
+    if n < 0
+        return ""
+    k = json_kind(&self.d, n)
+    if k == 3
+        return json_str(&self.d, n).clone()
+    if k == 4
+        return json_str(&self.d, n).clone()
+    if k == 2
+        return "true"
+    if k == 1
+        return "false"
+    if k == 0
+        return ""
+    json_dump(&self.d, n)
+
+method TplEnv.truthy(&self, n: Int) -> Int
+    if n < 0
+        return 0
+    k = json_kind(&self.d, n)
+    if k == 0
+        return 0
+    if k == 1
+        return 0
+    if k == 2
+        return 1
+    if k == 3
+        if str_len(json_str(&self.d, n)) == 0
+            return 0
+        return 1
+    if k == 4
+        if json_int(&self.d, n) == 0
+            if sk_index_of(json_str(&self.d, n), &"0") == 0
+                if str_len(json_str(&self.d, n)) == 1
+                    return 0
+        return 1
+    if json_len(&self.d, n) == 0
+        return 0
+    1
+
+# Resuelve una ruta con puntos contra la pila de variables y la raíz. -1 si no existe.
+method TplEnv.lookup(&self, path: &String) -> Int ! alloc
+    segs = sk_split_char(path, 46)
+    first = segs.get(0)
+    cur = 0 - 1
+    i = self.names.len() - 1
+    found = 0
+    while i >= 0
+        if found == 0
+            if str_eq(self.names.get(i), first) != 0
+                cur = self.nodes.get(i)
+                found = 1
+        i = i - 1
+    if found == 0
+        if self.root < 0
+            return 0 - 1
+        if json_is_object(&self.d, self.root) == 0
+            return 0 - 1
+        cur = json_get(&self.d, self.root, first)
+    n = segs.len()
+    j = 1
+    while j < n
+        if cur < 0
+            return 0 - 1
+        seg = segs.get(j)
+        if json_kind(&self.d, cur) == 5
+            if sk_is_int(seg) != 0
+                cur = json_at(&self.d, cur, sk_parse_int(seg))
+            else
+                cur = 0 - 1
+        elsif json_kind(&self.d, cur) == 6
+            cur = json_get(&self.d, cur, seg)
+        else
+            cur = 0 - 1
+        j = j + 1
+    cur
+
+fn view_is_quoted(s: &String) -> Int
+    n = str_len(s)
+    if n >= 2
+        if str_char(s, 0) == 34
+            if str_char(s, n - 1) == 34
+                return 1
+    0
+
+fn view_unquote(s: &String) -> String ! alloc
+    str_slice(s, 1, str_len(s) - 1)
+
+# Valor de una expresión sin filtros: literal "...", número, ruta o @index.
+method TplEnv.value(&self, e: &String) -> String ! alloc
+    t = sk_trim(e)
+    if view_is_quoted(&t) != 0
+        return view_unquote(&t)
+    if str_eq(&t, &"yield") != 0
+        return self.yield_body.clone()
+    if str_eq(&t, &"@index") != 0
+        k = self.idxs.len()
+        if k == 0
+            return "0"
+        return int_to_str(self.idxs.get(k - 1))
+    if str_eq(&t, &"@index1") != 0
+        k = self.idxs.len()
+        if k == 0
+            return "1"
+        return int_to_str(self.idxs.get(k - 1) + 1)
+    if sk_is_int(&t) != 0
+        return t.clone()
+    self.node_text(self.lookup(&t))
+
+fn view_truncate(s: &String, n: Int) -> String ! alloc
+    if str_len(s) <= n
+        return s.clone()
+    if n < 3
+        return str_slice(s, 0, n)
+    str_slice(s, 0, n - 3) + "..."
+
+fn view_br(s: &String) -> String ! alloc
+    sk_replace_all(s, &(char_to_str(10)), &"<br>")
+
+# Aplica un filtro. Devuelve el texto resultante; el escape lo decide el llamador.
+method TplEnv.filter(&self, name: &String, arg: &String, cur: String) -> String ! alloc
+    if str_eq(name, &"upcase") != 0
+        out = bytes_new(str_len(&cur) + 1)
+        i = 0
+        while i < str_len(&cur)
+            c = str_char(&cur, i)
+            if c >= 97
+                if c <= 122
+                    c = c - 32
+            x = bytes_set_u8(out, i, c)
+            i = i + 1
+        return bytes_to_str(bytes_view(out, 0, str_len(&cur)))
+    if str_eq(name, &"downcase") != 0
+        return sk_lower(&cur)
+    if str_eq(name, &"capitalize") != 0
+        return str_capitalize(&cur)
+    if str_eq(name, &"length") != 0
+        return int_to_str(str_len(&cur))
+    if str_eq(name, &"truncate") != 0
+        return view_truncate(&cur, sk_parse_int(arg))
+    if str_eq(name, &"default") != 0
+        if str_len(&cur) == 0
+            return self.value(arg)
+        return cur
+    if str_eq(name, &"url_encode") != 0
+        return url_encode(&cur)
+    if str_eq(name, &"json") != 0
+        return json_quote(&cur)
+    if str_eq(name, &"br") != 0
+        return view_br(&html_escape(&cur))
+    cur
+
+# Evalúa `expr | f1 | f2:arg`. `raw_out` indica si ya está marcado como seguro (filtros br/raw).
+method TplEnv.expr(&self, e: &String, raw: Int) -> String ! alloc
+    parts = sk_split_char(e, 124)
+    cur = self.value(parts.get(0))
+    safe = raw
+    n = parts.len()
+    i = 1
+    while i < n
+        f = sk_trim(parts.get(i))
+        arg = ""
+        c = sk_index_of(&f, &":")
+        name = f.clone()
+        if c > 0
+            name = str_slice(&f, 0, c)
+            arg = sk_trim(&str_slice(&f, c + 1, str_len(&f)))
+        if str_eq(&name, &"raw") != 0
+            safe = 1
+        elsif str_eq(&name, &"br") != 0
+            cur = self.filter(&name, &arg, cur)
+            safe = 1
+        else
+            cur = self.filter(&name, &arg, cur)
+        i = i + 1
+    if safe != 0
+        return cur
+    html_escape(&cur)
+
+# Condición de if/unless/elsif: `ruta`, `ruta == valor`, `ruta != valor`, `!cond`.
+method TplEnv.cond(&self, c: &String) -> Int ! alloc
+    t = sk_trim(c)
+    p = sk_index_of(&t, &"==")
+    if p > 0
+        return str_eq(&self.value(&str_slice(&t, 0, p)), &self.value(&str_slice(&t, p + 2, str_len(&t))))
+    q = sk_index_of(&t, &"!=")
+    if q > 0
+        return sw_not(str_eq(&self.value(&str_slice(&t, 0, q)), &self.value(&str_slice(&t, q + 2, str_len(&t)))))
+    if str_char(&t, 0) == 33
+        return sw_not(self.cond(&str_slice(&t, 1, str_len(&t))))
+    if view_is_quoted(&t) != 0
+        if str_len(&view_unquote(&t)) > 0
+            return 1
+        return 0
+    if str_char(&t, 0) == 64
+        v = self.value(&t)
+        if str_eq(&v, &"0") != 0
+            return 0
+        if str_len(&v) > 0
+            return 1
+        return 0
+    self.truthy(self.lookup(&t))
+
+fn sw_not(i: Int) -> Int
+    if i == 0
+        1
+    else
+        0
+
+# Primera palabra de una etiqueta.
+fn tag_word(body: &String) -> String ! alloc
+    t = sk_trim(body)
+    sp = sk_index_of(&t, &" ")
+    if sp < 0
+        return t
+    str_slice(&t, 0, sp)
+
+fn tag_rest(body: &String) -> String ! alloc
+    t = sk_trim(body)
+    sp = sk_index_of(&t, &" ")
+    if sp < 0
+        return ""
+    sk_trim(&str_slice(&t, sp + 1, str_len(&t)))
+
+# Dado `from` justo después de una etiqueta de apertura, busca su `{% end %}` y los `{% else %}`/`{% elsif %}`
+# de su nivel. Devuelve una lista: [pos_end_tag, pos_after_end_tag, n_branches, tagpos_1, tagpos_2, ...].
+fn tpl_scan_block(tpl: &String, from: Int) -> List[Int] ! alloc
+    res = List.new[Int]()
+    res.push(0 - 1)
+    res.push(0 - 1)
+    res.push(0)
+    depth = 1
+    pos = from
+    n = str_len(tpl)
+    while pos < n
+        s = sk_index_from(tpl, &"{%", pos)
+        if s < 0
+            return res
+        e = sk_index_from(tpl, &"%}", s)
+        if e < 0
+            return res
+        w = tag_word(&str_slice(tpl, s + 2, e))
+        if str_eq(&w, &"if") != 0
+            depth = depth + 1
+        elsif str_eq(&w, &"unless") != 0
+            depth = depth + 1
+        elsif str_eq(&w, &"each") != 0
+            depth = depth + 1
+        elsif str_eq(&w, &"end") != 0
+            depth = depth - 1
+            if depth == 0
+                res.set(0, s)
+                res.set(1, e + 2)
+                return res
+        elsif str_eq(&w, &"else") != 0
+            if depth == 1
+                res.push(s)
+                res.set(2, res.get(2) + 1)
+        elsif str_eq(&w, &"elsif") != 0
+            if depth == 1
+                res.push(s)
+                res.set(2, res.get(2) + 1)
+        pos = e + 2
+    res
+
+method TplEnv.load_partial(&self, name: &String) -> String ! io, alloc
+    slash = 0 - 1
+    i = str_len(name) - 1
+    while i >= 0
+        if slash < 0
+            if str_char(name, i) == 47
+                slash = i
+        i = i - 1
+    path = ""
+    if slash >= 0
+        path = self.views_dir + "/" + str_slice(name, 0, slash + 1) + "_" + str_slice(name, slash + 1, str_len(name)) + ".html.tpl"
+    else
+        path = self.views_dir + "/_" + name + ".html.tpl"
+    if fsx_is_file(&path) == 0
+        return "<!-- missing partial " + html_escape(name) + " -->"
+    fsx_read_text(&path)
+
+# Renderiza tpl[from, to).
+method TplEnv.render_range(&mut self, tpl: &String, from: Int, stop: Int) -> String ! io, alloc
+    out = ""
+    pos = from
+    while pos < stop
+        a = sk_index_from(tpl, &"{", pos)
+        if a < 0
+            out = out + str_slice(tpl, pos, stop)
+            pos = stop
+        elsif a >= stop
+            out = out + str_slice(tpl, pos, stop)
+            pos = stop
+        elsif a + 1 >= stop
+            out = out + str_slice(tpl, pos, stop)
+            pos = stop
+        else
+            c2 = str_char(tpl, a + 1)
+            if c2 == 123
+                out = out + str_slice(tpl, pos, a)
+                if a + 2 < stop
+                    if str_char(tpl, a + 2) == 123
+                        e = sk_index_from(tpl, &"}}}", a + 3)
+                        if e < 0
+                            out = out + str_slice(tpl, a, stop)
+                            pos = stop
+                        else
+                            out = out + self.expr(&str_slice(tpl, a + 3, e), 1)
+                            pos = e + 3
+                    else
+                        e = sk_index_from(tpl, &"}}", a + 2)
+                        if e < 0
+                            out = out + str_slice(tpl, a, stop)
+                            pos = stop
+                        else
+                            out = out + self.expr(&str_slice(tpl, a + 2, e), 0)
+                            pos = e + 2
+                else
+                    out = out + str_slice(tpl, a, stop)
+                    pos = stop
+            elsif c2 == 35
+                out = out + str_slice(tpl, pos, a)
+                e = sk_index_from(tpl, &"#}", a + 2)
+                if e < 0
+                    pos = stop
+                else
+                    pos = e + 2
+            elsif c2 == 37
+                out = out + str_slice(tpl, pos, a)
+                e = sk_index_from(tpl, &"%}", a + 2)
+                if e < 0
+                    out = out + str_slice(tpl, a, stop)
+                    pos = stop
+                else
+                    body = str_slice(tpl, a + 2, e)
+                    w = tag_word(&body)
+                    rest = tag_rest(&body)
+                    after = e + 2
+                    if str_eq(&w, &"render") != 0
+                        if self.depth < 8
+                            name = self.value(&rest)
+                            sub = self.load_partial(&name)
+                            self.depth = self.depth + 1
+                            out = out + self.render_range(&sub, 0, str_len(&sub))
+                            self.depth = self.depth - 1
+                        pos = after
+                    elsif str_eq(&w, &"if") != 0
+                        out = out + self.render_if(tpl, &rest, after, 0)
+                        pos = tpl_block_after(tpl, after)
+                    elsif str_eq(&w, &"unless") != 0
+                        out = out + self.render_if(tpl, &rest, after, 1)
+                        pos = tpl_block_after(tpl, after)
+                    elsif str_eq(&w, &"each") != 0
+                        out = out + self.render_each(tpl, &rest, after)
+                        pos = tpl_block_after(tpl, after)
+                    else
+                        pos = after
+            else
+                out = out + str_slice(tpl, pos, a + 1)
+                pos = a + 1
+    out
+
+fn tpl_block_after(tpl: &String, from: Int) -> Int ! alloc
+    sc = tpl_scan_block(tpl, from)
+    if sc.get(1) < 0
+        return str_len(tpl)
+    sc.get(1)
+
+# `if cond` ... [`elsif c2` ...] [`else` ...] `end`. `invert` = 1 para `unless`.
+method TplEnv.render_if(&mut self, tpl: &String, cond: &String, from: Int, invert: Int) -> String ! io, alloc
+    sc = tpl_scan_block(tpl, from)
+    endp = sc.get(0)
+    if endp < 0
+        return ""
+    nb = sc.get(2)
+    # límites de ramas: [from, b1), [b1.. tag.. , b2), ... [bk, endp)
+    ok = self.cond(cond)
+    if invert != 0
+        ok = sw_not(ok)
+    seg_start = from
+    i = 0
+    while i <= nb
+        seg_end = endp
+        if i < nb
+            seg_end = sc.get(3 + i)
+        if ok != 0
+            return self.render_range(tpl, seg_start, seg_end)
+        if i < nb
+            te = sk_index_from(tpl, &"%}", seg_end)
+            tbody = str_slice(tpl, seg_end + 2, te)
+            tw = tag_word(&tbody)
+            seg_start = te + 2
+            if str_eq(&tw, &"else") != 0
+                ok = 1
+            else
+                ok = self.cond(&tag_rest(&tbody))
+        i = i + 1
+    ""
+
+# `each lista as nombre`
+method TplEnv.render_each(&mut self, tpl: &String, rest: &String, from: Int) -> String ! io, alloc
+    sc = tpl_scan_block(tpl, from)
+    endp = sc.get(0)
+    if endp < 0
+        return ""
+    sp = sk_index_of(rest, &" as ")
+    if sp < 0
+        return ""
+    list_path = sk_trim(&str_slice(rest, 0, sp))
+    var = sk_trim(&str_slice(rest, sp + 4, str_len(rest)))
+    node = self.lookup(&list_path)
+    if node < 0
+        return ""
+    out = ""
+    k = json_kind(&self.d, node)
+    if k != 5
+        if k != 6
+            return ""
+    cnt = json_len(&self.d, node)
+    slot = self.names.len()
+    self.names.push(var)
+    self.nodes.push(node)
+    self.idxs.push(0)
+    i = 0
+    child = json_first(&self.d, node)
+    while i < cnt
+        self.nodes.set(slot, child)
+        self.idxs.set(slot, i)
+        out = out + self.render_range(tpl, from, endp)
+        child = json_next(&self.d, child)
+        i = i + 1
+    x = self.names.pop()
+    y = self.nodes.pop()
+    z = self.idxs.pop()
+    out
+
+# ---------------------------------------------------------------- API
+
+# Renderiza una plantilla (texto) con contexto JSON.
+fn view_render_string(tpl: &String, ctx_json: &String, yield_body: String, views_dir: &String) -> String ! io, alloc
+    env = TplEnv.new(ctx_json, yield_body, views_dir)
+    env.render_range(tpl, 0, str_len(tpl))
+
+# Renderiza `views_dir/<name>.html.tpl`. "" + marca de error si no existe.
+fn view_render_file(name: &String, ctx_json: &String, yield_body: String, views_dir: &String) -> String ! io, alloc
+    path = views_dir + "/" + name + ".html.tpl"
+    if fsx_is_file(&path) == 0
+        return "<h1>Missing template</h1><p>" + html_escape(&path) + "</p>"
+    view_render_string(&fsx_read_text(&path), ctx_json, yield_body, views_dir)
+
+# Vista dentro de un layout: layouts/<layout>.html.tpl con {{{ yield }}}. layout "" = sin layout.
+fn view_render(name: &String, layout: &String, ctx_json: &String, views_dir: &String) -> String ! io, alloc
+    body = view_render_file(name, ctx_json, "", views_dir)
+    if str_len(layout) == 0
+        return body
+    view_render_file(&("layouts/" + layout), ctx_json, body, views_dir)

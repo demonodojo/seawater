@@ -1,0 +1,168 @@
+# seawater/controller.sal — contexto de una petición (`Ctx`) y ayudas para los controladores.
+#
+# Una acción es una función `fn posts_show(c: &Ctx, db: &mut Db) -> Response ! io, alloc`. El `Ctx` lleva
+# la petición, la sesión, el flash y el destino enrutado; la conexión a la base de datos se pasa aparte
+# para que su préstamo exclusivo viva lo justo.
+#
+#   c.param("id")            c.param2("post", "title")      c.permit("post", "title,body")
+#   c.session_get/set(k, v)  c.flash_set("notice", "Hecho")  c.flash_now(...)
+#   c.render("posts/index", ctx_json)      -> vista dentro del layout `application`
+#   c.render_plain / c.render_with_layout  Response.redirect(url)  Response.json(...)
+
+import "util.sal"
+import "request.sal"
+import "response.sal"
+import "session.sal"
+import "router.sal"
+import "view.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "pgsal/pg.sal"
+import "model.sal"
+
+struct Ctx
+    req: Request
+    session: Kv
+    flash: Kv
+    controller: String
+    action: String
+    csrf: String
+    views_dir: String
+
+method Ctx.path(&self) -> String ! alloc
+    self.req.path.clone()
+
+method Ctx.verb(&self) -> String ! alloc
+    self.req.method.clone()
+
+method Ctx.param(&self, name: &String) -> String ! alloc
+    self.req.params.get(name)
+
+method Ctx.param_int(&self, name: &String) -> Int
+    self.req.params.get_int(name)
+
+method Ctx.param2(&self, scope: &String, name: &String) -> String ! alloc
+    self.req.params.get(&(scope + "[" + name + "]"))
+
+# Strong params: toma `scope[clave]` para cada clave de la lista "a,b,c" y devuelve un kv `clave -> valor`.
+method Ctx.permit(&self, scope: &String, allowed: &String) -> Kv ! alloc
+    out = Kv.new()
+    keys = sk_split_char(allowed, 44)
+    n = keys.len()
+    i = 0
+    while i < n
+        k = sk_trim(keys.get(i))
+        full = scope + "[" + k + "]"
+        if self.req.params.has(&full) != 0
+            x = out.set(&k, self.req.params.get(&full))
+        i = i + 1
+    out
+
+method Ctx.header(&self, name: &String) -> String ! alloc
+    self.req.header(&sk_lower(name))
+
+method Ctx.session_get(&self, key: &String) -> String ! alloc
+    self.session.get(key)
+
+method Ctx.session_set(&mut self, key: &String, val: String) -> Int ! alloc
+    self.session.set(key, val)
+
+method Ctx.session_delete(&mut self, key: &String) -> Int ! alloc
+    self.session.remove(key)
+
+method Ctx.session_reset(&mut self) -> Int ! alloc
+    self.session.clear()
+
+# Mensaje para la PRÓXIMA petición (típico antes de redirect).
+method Ctx.flash_set(&mut self, key: &String, val: String) -> Int ! alloc
+    self.session.set(&("flash." + key), val)
+
+# Mensaje visible solo en la petición actual (al renderizar).
+method Ctx.flash_now(&mut self, key: &String, val: String) -> Int ! alloc
+    self.flash.set(key, val)
+
+# ---------------------------------------------------------------- construcción
+
+# Petición ya parseada y enrutada. `controller` vacío = sin ruta.
+init Ctx(raw: &String, routes: &Routes, secret: &String, views_dir: &String) ! io, alloc
+    req = Request.new(raw.clone())
+    m = req.method.clone()
+    p = req.path.clone()
+    target = routes.find(&m, &p, &mut req.params)
+    sess = session_load(&req.cookie(&session_cookie_name()), secret)
+    flash = flash_take(&mut sess)
+    if sess.has(&"csrf") == 0
+        x = sess.set(&"csrf", sw_random_hex(16))
+    csrf = sess.get(&"csrf")
+    Ctx(req, sess, flash, target_controller(&target), target_action(&target), csrf, views_dir.clone())
+
+# ---------------------------------------------------------------- JSON
+
+fn kv_to_json(kv: &Kv) -> String ! alloc
+    parts = List.new[String]()
+    ks = kv.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        parts.push(jb_kv(k, &json_quote(&kv.get(k))))
+        i = i + 1
+    jb_obj(&jb_join(&parts))
+
+# Une dos objetos JSON de texto "{...}" y "{...}" en uno (claves del primero tienen prioridad al leer).
+fn json_merge_objects(a: &String, b: &String) -> String ! alloc
+    ia = str_slice(a, 1, str_len(a) - 1)
+    ib = str_slice(b, 1, str_len(b) - 1)
+    if str_len(&sk_trim(&ia)) == 0
+        return b.clone()
+    if str_len(&sk_trim(&ib)) == 0
+        return a.clone()
+    char_to_str(123) + ia + "," + ib + char_to_str(125)
+
+# ---------------------------------------------------------------- vistas
+
+fn csrf_field_html(token: &String) -> String ! alloc
+    "<input type=\"hidden\" name=\"authenticity_token\" value=\"" + html_escape(token) + "\">"
+
+# Variables disponibles en toda plantilla: flash, csrf_token, csrf_field, path, params.
+method Ctx.globals(&self) -> String ! alloc
+    parts = List.new[String]()
+    parts.push(jb_kv(&"flash", &kv_to_json(&self.flash)))
+    parts.push(jb_kv(&"csrf_token", &json_quote(&self.csrf)))
+    parts.push(jb_kv(&"csrf_field", &json_quote(&csrf_field_html(&self.csrf))))
+    parts.push(jb_kv(&"path", &json_quote(&self.req.path)))
+    parts.push(jb_kv(&"params", &kv_to_json(&self.req.params)))
+    parts.push(jb_kv(&"logged_in", &json_quote(&self.session.get(&"user_id"))))
+    jb_obj(&jb_join(&parts))
+
+# Renderiza app/views/<name>.html.tpl dentro de layouts/<layout>. `ctx_json` es un objeto JSON "{...}".
+method Ctx.render_with_layout(&self, name: &String, layout: &String, ctx_json: &String) -> Response ! io, alloc
+    full = json_merge_objects(ctx_json, &self.globals())
+    Response.html(view_render(name, layout, &full, &self.views_dir))
+
+method Ctx.render(&self, name: &String, ctx_json: &String) -> Response ! io, alloc
+    self.render_with_layout(name, &"application", ctx_json)
+
+# Sin layout (parciales para AJAX, etc.)
+method Ctx.render_plain(&self, name: &String, ctx_json: &String) -> Response ! io, alloc
+    self.render_with_layout(name, &"", ctx_json)
+
+# Igual que render pero con otro código de estado (p. ej. 422 al fallar la validación).
+method Ctx.render_status_view(&self, status: Int, name: &String, ctx_json: &String) -> Response ! io, alloc
+    r = self.render(name, ctx_json)
+    r.status = status
+    r
+
+# ¿Es esta acción "controlador#acción"?
+method Ctx.is_action(&self, target: &String) -> Int ! alloc
+    str_eq(&(self.controller + "#" + self.action), target)
+
+# Comparan por separado, sin reservar memoria: c.controller_is("posts"), c.action_is("show").
+method Ctx.controller_is(&self, name: &String) -> Int
+    str_eq(&self.controller, name)
+
+method Ctx.action_is(&self, name: &String) -> Int
+    str_eq(&self.action, name)
+
+method Ctx.wants_json(&self) -> Int ! alloc
+    self.req.is_json()

@@ -1,0 +1,135 @@
+# seawater/server.sal — servidor HTTP de un solo hilo y punto de entrada `sw_run()`.
+#
+# Por convención importa `config/routes.sal` de la aplicación, que define:
+#   fn app_routes() -> Routes ! alloc                       # la tabla de rutas (router)
+#   fn app_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc   # destino -> función
+#
+# Entorno: PORT (3000), SEAWATER_ENV (development|production|test), SECRET_KEY_BASE (obligatoria en
+# producción), SEAWATER_VIEWS (app/views), SEAWATER_PUBLIC (public). Escucha en 127.0.0.1 (limitación de
+# la plataforma de sockets de sal): para exponerlo, ponlo detrás de un proxy inverso.
+
+import "config/routes.sal"
+import "app.sal"
+import "model.sal"
+import "io/net.sal"
+import "io/io.sal"
+import "io/time.sal"
+import "io/env.sal"
+import "salkit/strbuf.sal"
+import "salkit/int.sal"
+
+fn sw_env() -> String ! io, alloc
+    env_or(&"SEAWATER_ENV", &"development")
+
+fn sw_secret() -> String ! io, alloc
+    s = getenv("SECRET_KEY_BASE")
+    if str_len(&s) == 0
+        return "seawater-insecure-development-secret-change-me"
+    s
+
+# Lee una petición completa del socket: cabeceras + cuerpo según Content-Length. "" si falla o se agota el tiempo.
+fn sw_read_request(fd: Int, timeout_ms: Int, max_body: Int) -> String ! io, alloc
+    chunk = bytes_new(16384)
+    acc = ""
+    deadline = uptime_ms() + timeout_ms
+    hend = 0 - 1
+    need = 0 - 1
+    go = 1
+    while go != 0
+        left = deadline - uptime_ms()
+        if left <= 0
+            return ""
+        slice = left
+        if slice > 200
+            slice = 200
+        k = read_timeout_fd(fd, bytes_ptr(&chunk), 16384, slice)
+        if k > 0
+            acc = acc + bytes_to_str(bytes_view(chunk, 0, k))
+            if hend < 0
+                hend = sk_index_of(&acc, &"\r\n\r\n")
+                if hend >= 0
+                    need = req_content_length(&str_slice(&acc, 0, hend))
+                    if need > max_body
+                        return "TOO_LARGE"
+            if hend >= 0
+                if str_len(&acc) - (hend + 4) >= need
+                    go = 0
+            if str_len(&acc) > max_body + 65536
+                return "TOO_LARGE"
+        elsif k == 0
+            go = 0
+        elsif k != 0 - 11
+            go = 0
+    if hend < 0
+        return ""
+    acc
+
+fn req_content_length(head: &String) -> Int ! alloc
+    lines = sk_split_lines(head)
+    n = lines.len()
+    i = 1
+    while i < n
+        l = sk_lower(lines.get(i))
+        if sk_starts_with(&l, &"content-length:") != 0
+            return sk_parse_int(&sk_trim(&str_slice(&l, 15, str_len(&l))))
+        i = i + 1
+    0
+
+fn sw_respond(c: &mut Ctx, public: &String, routes: &Routes, db: &mut Db) -> Response ! io, alloc
+    pre = sw_pre(c, public, routes)
+    if pre.status != 0
+        return pre
+    app_dispatch(c, db)
+
+# Procesa una petición cruda y devuelve la respuesta HTTP serializada.
+fn sw_handle(raw: &String, routes: &Routes, db: &mut Db, secret: &String) -> String ! io, alloc
+    t0 = uptime_ms()
+    views = env_or(&"SEAWATER_VIEWS", &"app/views")
+    public = env_or(&"SEAWATER_PUBLIC", &"public")
+    c = Ctx.new(raw, routes, secret, &views)
+    resp = sw_respond(&mut c, &public, routes, db)
+    ms = uptime_ms() - t0
+    x = sw_log(&c, &resp, ms)
+    sw_finish(&c, &mut resp, secret, ms)
+
+fn sw_serve(port: Int) -> Int ! io, alloc
+    routes = app_routes()
+    db = Db.new()
+    secret = sw_secret()
+    if str_eq(&sw_env(), &"production") != 0
+        if str_len(&getenv("SECRET_KEY_BASE")) == 0
+            x = write_str_fd(2, &"SECRET_KEY_BASE es obligatoria en producción\n")
+            return 1
+    lfd = tcp_listen(port)
+    if lfd < 0
+        x = write_str_fd(2, &("no se pudo escuchar en el puerto " + int_to_str(port) + "\n"))
+        return 1
+    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env() + ")\n"))
+    while 1 == 1
+        cfd = tcp_accept(lfd, 1000)
+        if cfd >= 0
+            if cfd != lfd
+                raw = sw_read_request(cfd, 10000, 10485760)
+                if str_eq(&raw, &"TOO_LARGE") != 0
+                    y = http_send(cfd, &"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                elsif str_len(&raw) > 0
+                    out = sw_handle(&raw, &routes, &mut db, &secret)
+                    y = http_send(cfd, &out)
+                z = close_fd(cfd)
+    0
+
+fn http_send(fd: Int, data: &String) -> Int ! io, alloc
+    n = str_len(data)
+    buf = bytes_new(n)
+    x = str_bytes_copy(buf, 0, data)
+    pos = 0
+    while pos < n
+        k = write_fd(fd, bytes_ptr(&buf) + pos, n - pos)
+        if k <= 0
+            return 1
+        pos = pos + k
+    0
+
+# Punto de entrada: `fn main() -> Int ! io, alloc \n sw_run()`.
+fn sw_run() -> Int ! io, alloc
+    sw_serve(sk_parse_int(&env_or(&"PORT", &"3000")))

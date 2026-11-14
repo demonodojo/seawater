@@ -1,0 +1,11 @@
+import "seawater/migrate.sal"
+import "io/io.sal"
+
+fn main() -> Int ! io, alloc
+    db = Db.new()
+    n = db_rollback(&mut db, &"db/migrate")
+    if n < 0
+        x = write_str_fd(2, &("rollback fallido: " + db_last_error(&db) + "\n"))
+        return 1
+    write_str_fd(1, &("migraciones revertidas: " + int_to_str(n) + "\n"))
+    0

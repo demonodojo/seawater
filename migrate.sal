@@ -1,0 +1,89 @@
+# seawater/migrate.sal — migraciones SQL versionadas (db/migrate/NNN_nombre.sql).
+#
+# Cada fichero `001_create_posts.sql` se aplica una vez, en orden, dentro de una transacción; la versión
+# (prefijo numérico) queda en `schema_migrations`. Para deshacer, `001_create_posts.down.sql`
+# (se ejecuta con `db_rollback`, la última migración aplicada).
+
+import "util.sal"
+import "model.sal"
+import "salkit/fsx.sal"
+import "salkit/strbuf.sal"
+
+fn migrate_ensure_table(db: &mut Db) -> String ! io, alloc
+    db_exec(db, &"CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+
+# Prefijo antes del primer '_' ("001_x.sql" -> "001").
+fn migrate_version(file: &String) -> String ! alloc
+    u = sk_index_of(file, &"_")
+    if u <= 0
+        return ""
+    str_slice(file, 0, u)
+
+fn migrate_is_up(file: &String) -> Int
+    if sk_ends_with(file, &".sql") == 0
+        return 0
+    if sk_ends_with(file, &".down.sql") != 0
+        return 0
+    1
+
+fn migrate_applied(db: &mut Db, version: &String) -> Int ! io, alloc
+    ps = sk_sl_new()
+    x = sk_sl_push(&mut ps, version.clone())
+    if str_len(db_scalar_p(db, &"SELECT 1 FROM schema_migrations WHERE version = $1", &ps)) > 0
+        return 1
+    0
+
+# Aplica las pendientes. Devuelve cuántas aplicó, o -1 si hubo un error (mensaje en db_last_error).
+fn db_migrate(db: &mut Db, dir: &String) -> Int ! io, alloc
+    e = migrate_ensure_table(db)
+    if str_len(e) > 0
+        x = db_set_error(db, e)
+        return 0 - 1
+    files = fsx_list_dir(dir)
+    n = files.len()
+    count = 0
+    i = 0
+    while i < n
+        file = files.get(i)
+        if migrate_is_up(file) != 0
+            ver = migrate_version(file)
+            if str_len(ver) > 0
+                if migrate_applied(db, &ver) == 0
+                    sql = fsx_read_text(&(dir + "/" + file))
+                    ps = sk_sl_new()
+                    x = sk_sl_push(&mut ps, ver.clone())
+                    err = db_exec(db, &("BEGIN;" + sql + ";INSERT INTO schema_migrations (version) VALUES (" + pg_quote(&ver) + ");COMMIT"))
+                    if str_len(err) > 0
+                        y = db_exec(db, &"ROLLBACK")
+                        x2 = db_set_error(db, file + ": " + err)
+                        return 0 - 1
+                    count = count + 1
+        i = i + 1
+    count
+
+# Deshace la última migración aplicada usando su .down.sql. Devuelve 1 si la deshizo, 0 si no había, -1 error.
+fn db_rollback(db: &mut Db, dir: &String) -> Int ! io, alloc
+    e = migrate_ensure_table(db)
+    if str_len(e) > 0
+        x = db_set_error(db, e)
+        return 0 - 1
+    ver = db_scalar_p(db, &"SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1", &List.new[String]())
+    if str_len(ver) == 0
+        return 0
+    files = fsx_list_dir(dir)
+    n = files.len()
+    i = 0
+    while i < n
+        file = files.get(i)
+        if sk_ends_with(file, &".down.sql") != 0
+            if str_eq(&migrate_version(file), &ver) != 0
+                sql = fsx_read_text(&(dir + "/" + file))
+                err = db_exec(db, &("BEGIN;" + sql + ";DELETE FROM schema_migrations WHERE version = " + pg_quote(&ver) + ";COMMIT"))
+                if str_len(err) > 0
+                    y = db_exec(db, &"ROLLBACK")
+                    x2 = db_set_error(db, file + ": " + err)
+                    return 0 - 1
+                return 1
+        i = i + 1
+    x3 = db_set_error(db, "no hay .down.sql para la versión " + ver)
+    0 - 1

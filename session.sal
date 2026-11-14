@@ -1,0 +1,84 @@
+# seawater/session.sal — sesión en cookie firmada (HMAC-SHA-256), flash y token CSRF.
+#
+# La cookie `_sw_session` vale `<datos>.<firma>`: datos = kv codificado como query string,
+# firma = HMAC-SHA-256(secreto, datos) en hexadecimal. El contenido es visible (no cifrado) pero
+# no se puede manipular. No guardes secretos en la sesión.
+# El flash vive en la sesión bajo claves `flash.<clave>` y se consume en la petición siguiente.
+
+import "util.sal"
+import "salkit/strbuf.sal"
+import "io/rand.sal"
+import "io/io.sal"
+import "pgsal/sha256.sal"
+
+fn session_cookie_name() -> String
+    "_sw_session"
+
+fn sw_hmac_hex(secret: &String, msg: &String) -> String ! alloc
+    k = str_to_bytes(secret)
+    m = str_to_bytes(msg)
+    h = hmac_sha256(&k, str_len(secret), &m, str_len(msg))
+    bytes_hex(&h, 32)
+
+# Claves en orden alfabético: la cadena (y por tanto la firma) es determinista.
+fn kv_to_query(kv: &Kv) -> String ! alloc
+    out = ""
+    ks = kv.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        if i > 0
+            out = out + "&"
+        out = out + url_encode(k) + "=" + url_encode(&kv.get(k))
+        i = i + 1
+    out
+
+fn session_dump(kv: &Kv, secret: &String) -> String ! alloc
+    data = kv_to_query(kv)
+    data.clone() + "." + sw_hmac_hex(secret, &data)
+
+# Valida la firma y devuelve el kv; si es inválida o está vacía, un kv vacío.
+fn session_load(cookie: &String, secret: &String) -> Kv ! alloc
+    if str_len(cookie) == 0
+        return Kv.new()
+    dot = 0 - 1
+    i = str_len(cookie) - 1
+    while i >= 0
+        if dot < 0
+            if str_char(cookie, i) == 46
+                dot = i
+        i = i - 1
+    if dot < 0
+        return Kv.new()
+    data = str_slice(cookie, 0, dot)
+    sig = str_slice(cookie, dot + 1, str_len(cookie))
+    if sw_secure_eq(&sig, &sw_hmac_hex(secret, &data)) == 0
+        return Kv.new()
+    parse_query(&data)
+
+# Bytes aleatorios del sistema en hexadecimal (2*n caracteres).
+fn sw_random_hex(n: Int) -> String ! io, alloc
+    b = bytes_new(n)
+    rc = getrandom_buf(&mut b, n)
+    if rc < 0
+        # último recurso: reloj. No criptográfico; solo si getrandom falla.
+        i = 0
+        while i < n
+            x = bytes_set_u8(b, i, (i * 73 + 41) % 256)
+            i = i + 1
+    bytes_hex(&b, n)
+
+# Mueve las claves flash.* de la sesión a un kv aparte y las borra de la sesión.
+fn flash_take(session: &mut Kv) -> Kv ! alloc
+    fl = Kv.new()
+    ks = session.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        if sk_starts_with(k, &"flash.") != 0
+            x = fl.set(&str_slice(k, 6, str_len(k)), session.get(k))
+            y = session.remove(k)
+        i = i + 1
+    fl

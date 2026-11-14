@@ -1,0 +1,460 @@
+# seawater/model.sal — acceso a PostgreSQL y "ActiveRecord ligero" sin esquema.
+#
+# Las filas se devuelven como JSON (lo calcula Postgres con to_jsonb), de modo que se pasan tal cual
+# al contexto de las plantillas y conservan sus tipos (números, booleanos, null).
+#
+#   db = Db.new()                      # una vez por proceso; reconecta solo si se cae
+#   rows = model_all(&mut db, "posts", "id DESC")   # '[{...},{...}]'
+#   row  = model_find(&mut db, "posts", 7)          # '{...}' o "" si no existe
+#   row  = model_create(&mut db, "posts", &attrs)   # attrs: kv columna -> valor; devuelve la fila
+#   ok   = model_update(&mut db, "posts", 7, &attrs)
+#   n    = model_delete(&mut db, "posts", 7)
+#   rows = db_json_all_p(&mut db, "SELECT * FROM posts WHERE user_id = $1", &ps)
+#
+# Los nombres de tabla y columna se validan ([a-z0-9_]); los valores siempre van como parámetros ($n).
+# Conexión por variables de entorno: DATABASE_URL (postgres://usuario:clave@host:puerto/bd) o
+# DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME.
+
+import "util.sal"
+import "io/env.sal"
+import "salkit/strbuf.sal"
+import "salkit/int.sal"
+import "pgsal/pg.sal"
+
+# Conexión viva, último error, nº de conexiones y caché de esquema (lista plana: tabla, "col:tipo,...").
+struct Db
+    conn: PgConn
+    err: String
+    conns: Int
+    schema: List[String]
+
+init Db() ! alloc
+    Db(PgConn(0 - 1, ""), "", 0, List.new[String]())
+
+fn db_last_error(db: &Db) -> String ! alloc
+    db.err.clone()
+
+fn db_set_error(db: &mut Db, msg: String) -> Int ! alloc
+    db.err = msg
+    0
+
+fn env_or(name: &String, dflt: &String) -> String ! io, alloc
+    v = getenv(name)
+    if str_len(&v) == 0
+        return dflt.clone()
+    v
+
+# postgres://user:pass@host:port/db  ->  kv(user, password, host, port, db). kv vacío si no hay URL.
+fn db_parse_url(url: &String) -> Kv ! alloc
+    kv = Kv.new()
+    p = sk_index_of(url, &"://")
+    if p < 0
+        return kv
+    rest = str_slice(url, p + 3, str_len(url))
+    slash = sk_index_of(&rest, &"/")
+    auth = rest.clone()
+    dbname = ""
+    if slash >= 0
+        auth = str_slice(&rest, 0, slash)
+        dbname = str_slice(&rest, slash + 1, str_len(&rest))
+    q = sk_index_of(&dbname, &"?")
+    if q >= 0
+        dbname = str_slice(&dbname, 0, q)
+    at = 0 - 1
+    i = str_len(&auth) - 1
+    while i >= 0
+        if at < 0
+            if str_char(&auth, i) == 64
+                at = i
+        i = i - 1
+    hostport = auth.clone()
+    if at >= 0
+        cred = str_slice(&auth, 0, at)
+        hostport = str_slice(&auth, at + 1, str_len(&auth))
+        c = sk_index_of(&cred, &":")
+        if c >= 0
+            u = url_decode(&str_slice(&cred, 0, c))
+            x = kv.set(&"user", u)
+            pw = url_decode(&str_slice(&cred, c + 1, str_len(&cred)))
+            x = kv.set(&"password", pw)
+        else
+            u = url_decode(&cred)
+            x = kv.set(&"user", u)
+    hp = sk_index_of(&hostport, &":")
+    if hp >= 0
+        h = str_slice(&hostport, 0, hp)
+        x = kv.set(&"host", h)
+        po = str_slice(&hostport, hp + 1, str_len(&hostport))
+        x = kv.set(&"port", po)
+    else
+        x = kv.set(&"host", hostport.clone())
+    x = kv.set(&"db", dbname)
+    kv
+
+# Conecta según el entorno. Devuelve la conexión (comprobar con pg_conn_ok).
+fn db_connect_env() -> PgConn ! io, alloc
+    u = db_parse_url(&getenv("DATABASE_URL"))
+    host = u.get_or(&"host", &env_or(&"DB_HOST", &"127.0.0.1"))
+    port = sk_parse_int(&u.get_or(&"port", &env_or(&"DB_PORT", &"5432")))
+    user = u.get_or(&"user", &env_or(&"DB_USER", &"postgres"))
+    pass = u.get_or(&"password", &env_or(&"DB_PASSWORD", &"postgres"))
+    name = u.get_or(&"db", &env_or(&"DB_NAME", &"postgres"))
+    pg_connect(&host, port, &user, &pass, &name)
+
+# Garantiza una conexión viva. 1 = lista, 0 = no hay base de datos (el motivo en db_last_error).
+fn db_ensure(db: &mut Db) -> Int ! io, alloc
+    if db.conn.fd >= 0
+        return 1
+    c = db_connect_env()
+    if pg_conn_ok(&c) == 0
+        x = db_set_error(db, pg_conn_error(&c))
+        return 0
+    db.conn = c
+    db.conns = db.conns + 1
+    1
+
+fn db_disconnect(db: &mut Db) -> Int ! io, alloc
+    if db.conn.fd >= 0
+        x = pg_close(&db.conn)
+        db.conn = PgConn(0 - 1, "")
+    1
+
+# Marca la conexión como caída si el error es de transporte.
+fn db_check(db: &mut Db, r: PgResult) -> PgResult ! io, alloc
+    if pg_ok(&r) == 0
+        e = pg_error(&r)
+        x = db_set_error(db, e.clone())
+        if str_eq(&e, &"conexión cerrada") != 0
+            db.conn = PgConn(0 - 1, "")
+        if str_eq(&e, &"fallo enviando la consulta") != 0
+            db.conn = PgConn(0 - 1, "")
+    r
+
+fn db_query(db: &mut Db, sql: &String) -> PgResult ! io, alloc
+    if db_ensure(db) == 0
+        return pg_result_err(db_last_error(db))
+    r = pg_query(&db.conn, sql)
+    db_check(db, r)
+
+fn db_query_p(db: &mut Db, sql: &String, ps: &List[String]) -> PgResult ! io, alloc
+    if db_ensure(db) == 0
+        return pg_result_err(db_last_error(db))
+    r = pg_query_params(&db.conn, sql, ps)
+    db_check(db, r)
+
+# Ejecuta una sentencia sin resultado. "" si fue bien, si no el error.
+fn db_exec(db: &mut Db, sql: &String) -> String ! io, alloc
+    r = db_query(db, sql)
+    if pg_ok(&r) != 0
+        ""
+    else
+        pg_error(&r)
+
+fn db_exec_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
+    r = db_query_p(db, sql, ps)
+    if pg_ok(&r) != 0
+        ""
+    else
+        pg_error(&r)
+
+# ---------------------------------------------------------------- JSON desde SQL
+
+# '[ {...}, ... ]' con todas las filas de `sql`.
+fn db_json_all_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
+    r = db_query_p(db, &("SELECT coalesce(jsonb_agg(t), '[]'::jsonb)::text FROM (" + sql + ") t"), ps)
+    if pg_ok(&r) == 0
+        return "[]"
+    if pg_rows(&r) == 0
+        return "[]"
+    pg_get(&r, 0, 0)
+
+fn db_json_all(db: &mut Db, sql: &String) -> String ! io, alloc
+    db_json_all_p(db, sql, &List.new[String]())
+
+# '{...}' con la primera fila, o "" si no hay.
+fn db_json_one_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
+    r = db_query_p(db, &("SELECT to_jsonb(t)::text FROM (" + sql + ") t LIMIT 1"), ps)
+    if pg_ok(&r) == 0
+        return ""
+    if pg_rows(&r) == 0
+        return ""
+    pg_get(&r, 0, 0)
+
+fn db_json_one(db: &mut Db, sql: &String) -> String ! io, alloc
+    db_json_one_p(db, sql, &List.new[String]())
+
+# Un único valor escalar como texto ("" si no hay).
+fn db_scalar_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
+    r = db_query_p(db, sql, ps)
+    if pg_ok(&r) == 0
+        return ""
+    if pg_rows(&r) == 0
+        return ""
+    pg_get(&r, 0, 0)
+
+# ---------------------------------------------------------------- CRUD
+
+fn sw_ident_ok(s: &String) -> Int
+    n = str_len(s)
+    if n == 0
+        return 0
+    i = 0
+    while i < n
+        c = str_char(s, i)
+        ok = 0
+        if c >= 97
+            if c <= 122
+                ok = 1
+        if c >= 48
+            if c <= 57
+                ok = 1
+        if c == 95
+            ok = 1
+        if ok == 0
+            return 0
+        i = i + 1
+    1
+
+fn sw_ident(s: &String) -> String ! alloc
+    if sw_ident_ok(s) == 0
+        return "\"invalid_identifier\""
+    "\"" + s + "\""
+
+# ORDER BY seguro: "id DESC" / "title" / "" (sin orden). Solo [a-z0-9_] y ASC/DESC opcionales, separados por comas.
+fn sw_order_clause(order: &String) -> String ! alloc
+    if str_len(order) == 0
+        return ""
+    parts = sk_split_char(order, 44)
+    out = ""
+    n = parts.len()
+    i = 0
+    while i < n
+        t = sk_trim(parts.get(i))
+        sp = sk_index_of(&t, &" ")
+        col = t.clone()
+        dir = ""
+        if sp >= 0
+            col = str_slice(&t, 0, sp)
+            dir = sk_lower(&sk_trim(&str_slice(&t, sp + 1, str_len(&t))))
+        if sw_ident_ok(&col) != 0
+            if i > 0
+                out = out + ", "
+            out = out + sw_ident(&col)
+            if str_eq(&dir, &"desc") != 0
+                out = out + " DESC"
+            if str_eq(&dir, &"asc") != 0
+                out = out + " ASC"
+        i = i + 1
+    if str_len(&out) == 0
+        return ""
+    " ORDER BY " + out
+
+fn model_all(db: &mut Db, table: &String, order: &String) -> String ! io, alloc
+    db_json_all(db, &("SELECT * FROM " + sw_ident(table) + sw_order_clause(order)))
+
+fn model_find(db: &mut Db, table: &String, id: Int) -> String ! io, alloc
+    ps = List.new[String]()
+    x = sk_sl_push(&mut ps, int_to_str(id))
+    db_json_one_p(db, &("SELECT * FROM " + sw_ident(table) + " WHERE id = $1"), &ps)
+
+fn model_where(db: &mut Db, table: &String, col: &String, val: &String, order: &String) -> String ! io, alloc
+    ps = List.new[String]()
+    x = sk_sl_push(&mut ps, val.clone())
+    db_json_all_p(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = $1" + sw_order_clause(order)), &ps)
+
+fn model_find_by(db: &mut Db, table: &String, col: &String, val: &String) -> String ! io, alloc
+    ps = List.new[String]()
+    x = sk_sl_push(&mut ps, val.clone())
+    db_json_one_p(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = $1"), &ps)
+
+fn model_count(db: &mut Db, table: &String) -> Int ! io, alloc
+    sk_parse_int(&db_scalar_p(db, &("SELECT count(*) FROM " + sw_ident(table)), &List.new[String]()))
+
+fn model_exists(db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
+    ps = List.new[String]()
+    x = sk_sl_push(&mut ps, int_to_str(id))
+    if str_len(&db_scalar_p(db, &("SELECT 1 FROM " + sw_ident(table) + " WHERE id = $1"), &ps)) > 0
+        return 1
+    0
+
+# INSERT ... RETURNING. Devuelve la fila creada o "" (consulta db_last_error).
+fn model_create(db: &mut Db, table: &String, attrs: &Kv) -> String ! io, alloc
+    ks = attrs.keys()
+    n = ks.len()
+    cols = ""
+    vals = ""
+    ps = List.new[String]()
+    i = 0
+    k = 0
+    while i < n
+        key = ks.get(i)
+        if sw_ident_ok(key) != 0
+            if k > 0
+                cols = cols + ", "
+                vals = vals + ", "
+            cols = cols + sw_ident(key)
+            x = sk_sl_push(&mut ps, attrs.get(key))
+            vals = vals + "$" + int_to_str(k + 1)
+            k = k + 1
+        i = i + 1
+    ins = ""
+    if k == 0
+        ins = "INSERT INTO " + sw_ident(table) + " DEFAULT VALUES RETURNING *"
+    else
+        ins = "INSERT INTO " + sw_ident(table) + " (" + cols + ") VALUES (" + vals + ") RETURNING *"
+    r = db_query_p(db, &("WITH ins AS (" + ins + ") SELECT to_jsonb(ins)::text FROM ins"), &ps)
+    if pg_ok(&r) == 0
+        return ""
+    if pg_rows(&r) == 0
+        return ""
+    pg_get(&r, 0, 0)
+
+# UPDATE ... WHERE id = $n RETURNING. Devuelve la fila o "".
+fn model_update(db: &mut Db, table: &String, id: Int, attrs: &Kv) -> String ! io, alloc
+    ks = attrs.keys()
+    n = ks.len()
+    sets = ""
+    ps = List.new[String]()
+    i = 0
+    k = 0
+    while i < n
+        key = ks.get(i)
+        if sw_ident_ok(key) != 0
+            if k > 0
+                sets = sets + ", "
+            x = sk_sl_push(&mut ps, attrs.get(key))
+            sets = sets + sw_ident(key) + " = $" + int_to_str(k + 1)
+            k = k + 1
+        i = i + 1
+    if k == 0
+        return model_find(db, table, id)
+    x = sk_sl_push(&mut ps, int_to_str(id))
+    upd = "UPDATE " + sw_ident(table) + " SET " + sets + " WHERE id = $" + int_to_str(k + 1) + " RETURNING *"
+    r = db_query_p(db, &("WITH upd AS (" + upd + ") SELECT to_jsonb(upd)::text FROM upd"), &ps)
+    if pg_ok(&r) == 0
+        return ""
+    if pg_rows(&r) == 0
+        return ""
+    pg_get(&r, 0, 0)
+
+# Filas borradas (0 si no existía o hubo error).
+fn model_delete(db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
+    ps = List.new[String]()
+    x = sk_sl_push(&mut ps, int_to_str(id))
+    r = db_query_p(db, &("DELETE FROM " + sw_ident(table) + " WHERE id = $1"), &ps)
+    if pg_ok(&r) == 0
+        return 0
+    pg_affected(&r)
+
+# ---------------------------------------------------------------- validaciones
+
+# `errors` es un kv campo -> mensaje. Una validación añade el mensaje si falla.
+fn validate_presence(errors: &mut Kv, attrs: &Kv, field: &String) -> Int ! alloc
+    if str_len(&sk_trim(&attrs.get(field))) == 0
+        return errors.set(field, "no puede estar vacío")
+    0
+
+fn validate_length(errors: &mut Kv, attrs: &Kv, field: &String, min: Int, max: Int) -> Int ! alloc
+    n = str_len(&attrs.get(field))
+    if n < min
+        return errors.set(field, "es demasiado corto (mínimo " + int_to_str(min) + ")")
+    if n > max
+        return errors.set(field, "es demasiado largo (máximo " + int_to_str(max) + ")")
+    0
+
+# 1 si es un número decimal: [-]dígitos[.dígitos].
+fn sw_is_number(s: &String) -> Int
+    n = str_len(s)
+    i = 0
+    if n > 0
+        if str_char(s, 0) == 45
+            i = 1
+    digits = 0
+    dots = 0
+    while i < n
+        c = str_char(s, i)
+        if c >= 48
+            if c <= 57
+                digits = digits + 1
+            else
+                return 0
+        elsif c == 46
+            dots = dots + 1
+            if dots > 1
+                return 0
+        else
+            return 0
+        i = i + 1
+    if digits == 0
+        return 0
+    1
+
+fn validate_numeric(errors: &mut Kv, attrs: &Kv, field: &String) -> Int ! alloc
+    if sw_is_number(&attrs.get(field)) == 0
+        return errors.set(field, "debe ser un número")
+    0
+
+fn validate_inclusion(errors: &mut Kv, attrs: &Kv, field: &String, allowed: &String) -> Int ! alloc
+    parts = sk_split_char(allowed, 44)
+    if sk_sl_contains(&parts, &attrs.get(field)) == 0
+        return errors.set(field, "no es una opción válida")
+    0
+
+# El primer mensaje por campo, no vacío => hay errores.
+fn errors_any(errors: &Kv) -> Int
+    if errors.len() > 0
+        1
+    else
+        0
+
+# ---------------------------------------------------------------- esquema y transacciones
+
+fn db_schema_cached(cache: &List[String], table: &String) -> String ! alloc
+    i = 0
+    while i + 1 < cache.len()
+        if str_eq(cache.get(i), table) != 0
+            return cache.get(i + 1).clone()
+        i = i + 2
+    ""
+
+# Columnas de una tabla como Kv `columna -> tipo` (information_schema), con caché en `Db.schema`.
+fn db_schema(db: &mut Db, table: &String) -> Kv ! io, alloc
+    out = Kv.new()
+    hit = db_schema_cached(&db.schema, table)
+    if str_len(&hit) == 0
+        ps = List.new[String]()
+        x = sk_sl_push(&mut ps, table.clone())
+        r = db_query_p(db, &"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", &ps)
+        if pg_ok(&r) == 0
+            return out
+        s = ""
+        i = 0
+        while i < pg_rows(&r)
+            if i > 0
+                s = s + ","
+            s = s + pg_get(&r, i, 0) + ":" + pg_get(&r, i, 1)
+            i = i + 1
+        db.schema.push(table.clone())
+        db.schema.push(s)
+        hit = db_schema_cached(&db.schema, table)
+    parts = sk_split_char(&hit, 44)
+    n = parts.len()
+    j = 0
+    while j < n
+        p = parts.get(j)
+        c = sk_index_of(p, &":")
+        if c > 0
+            k = str_slice(p, 0, c)
+            v = str_slice(p, c + 1, str_len(p))
+            x2 = out.set(&k, v)
+        j = j + 1
+    out
+
+fn db_begin(db: &mut Db) -> String ! io, alloc
+    db_exec(db, &"BEGIN")
+
+fn db_commit(db: &mut Db) -> String ! io, alloc
+    db_exec(db, &"COMMIT")
+
+fn db_rollback_tx(db: &mut Db) -> String ! io, alloc
+    db_exec(db, &"ROLLBACK")

@@ -1,0 +1,185 @@
+# seawater/router.sal — tabla de rutas al estilo `config/routes.rb`.
+#
+#   r = Routes.new()
+#   x = r.root("welcome#index")
+#   x = r.get("/about", "pages#about")
+#   x = r.resources("posts")            # index new create show edit update destroy
+#   x = r.resources_only("sessions", "new,create")
+#   x = r.resources_at("/api", "posts", "")   # prefijo de ruta
+#
+# Una ruta es "VERBO\tpatrón\tcontrolador#acción". Los patrones aceptan `:param` y `*resto`.
+# `r.find` devuelve el destino ("" si no hay ruta) y vuelca los parámetros de ruta en un kv.
+
+import "util.sal"
+import "salkit/strbuf.sal"
+
+struct Routes
+    items: List[String]
+
+init Routes() ! alloc
+    Routes(List.new[String]())
+
+method Routes.add(&mut self, verb: &String, pattern: &String, target: &String) -> Int ! alloc
+    self.items.push(verb.clone() + "\t" + pattern + "\t" + target)
+    self.items.len()
+
+method Routes.get(&mut self, pattern: &String, target: &String) -> Int ! alloc
+    self.add(&"GET", pattern, target)
+
+method Routes.post(&mut self, pattern: &String, target: &String) -> Int ! alloc
+    self.add(&"POST", pattern, target)
+
+method Routes.put(&mut self, pattern: &String, target: &String) -> Int ! alloc
+    self.add(&"PUT", pattern, target)
+
+method Routes.patch(&mut self, pattern: &String, target: &String) -> Int ! alloc
+    self.add(&"PATCH", pattern, target)
+
+method Routes.delete(&mut self, pattern: &String, target: &String) -> Int ! alloc
+    self.add(&"DELETE", pattern, target)
+
+method Routes.root(&mut self, target: &String) -> Int ! alloc
+    self.add(&"GET", &"/", target)
+
+fn router_has_action(only: &String, act: &String) -> Int ! alloc
+    if str_len(only) == 0
+        return 1
+    parts = sk_split_char(only, 44)
+    n = parts.len()
+    i = 0
+    while i < n
+        if str_eq(&sk_trim(parts.get(i)), act) != 0
+            return 1
+        i = i + 1
+    0
+
+# resources con prefijo de ruta (p. ej. "/api") y lista `only` ("" = las siete acciones).
+method Routes.resources_at(&mut self, prefix: &String, name: &String, only: &String) -> Int ! alloc
+    base = prefix.clone() + "/" + name
+    if router_has_action(only, &"index") != 0
+        x = self.add(&"GET", &base, &(name.clone() + "#index"))
+    if router_has_action(only, &"new") != 0
+        x = self.add(&"GET", &(base + "/new"), &(name.clone() + "#new"))
+    if router_has_action(only, &"create") != 0
+        x = self.add(&"POST", &base, &(name.clone() + "#create"))
+    if router_has_action(only, &"show") != 0
+        x = self.add(&"GET", &(base + "/:id"), &(name.clone() + "#show"))
+    if router_has_action(only, &"edit") != 0
+        x = self.add(&"GET", &(base + "/:id/edit"), &(name.clone() + "#edit"))
+    if router_has_action(only, &"update") != 0
+        x = self.add(&"PATCH", &(base + "/:id"), &(name.clone() + "#update"))
+        x = self.add(&"PUT", &(base + "/:id"), &(name.clone() + "#update"))
+    if router_has_action(only, &"destroy") != 0
+        x = self.add(&"DELETE", &(base + "/:id"), &(name.clone() + "#destroy"))
+    self.items.len()
+
+method Routes.resources(&mut self, name: &String) -> Int ! alloc
+    self.resources_at(&"", name, &"")
+
+method Routes.resources_only(&mut self, name: &String, only: &String) -> Int ! alloc
+    self.resources_at(&"", name, only)
+
+# Intenta casar `pattern` con `path`; guarda parámetros en `params`. 1 = casa.
+fn router_match_one(pattern: &String, path: &String, params: &mut Kv) -> Int ! alloc
+    ps = sk_split_char(pattern, 47)
+    xs = sk_split_char(path, 47)
+    np = ps.len()
+    nx = xs.len()
+    i = 0
+    while i < np
+        p = ps.get(i)
+        if str_len(p) > 0
+            if str_char(p, 0) == 42
+                rest = ""
+                j = i
+                while j < nx
+                    if j > i
+                        rest = rest + "/"
+                    rest = rest + xs.get(j)
+                    j = j + 1
+                x = params.set(&str_slice(p, 1, str_len(p)), url_decode(&rest))
+                return 1
+        if i >= nx
+            return 0
+        s = xs.get(i)
+        if str_len(p) > 0
+            if str_char(p, 0) == 58
+                if str_len(s) == 0
+                    return 0
+                x = params.set(&str_slice(p, 1, str_len(p)), url_decode(s))
+            elsif str_eq(p, s) == 0
+                return 0
+        elsif str_len(s) > 0
+            return 0
+        i = i + 1
+    if np == nx
+        return 1
+    0
+
+# Quita barra final ("/posts/" -> "/posts"), salvo la raíz.
+fn router_norm_path(path: &String) -> String ! alloc
+    n = str_len(path)
+    if n > 1
+        if str_char(path, n - 1) == 47
+            return str_slice(path, 0, n - 1)
+    path.clone()
+
+# Destino "controlador#acción" para método+ruta, o "" si no hay. Rellena `params` con los segmentos.
+method Routes.find(&self, method: &String, path: &String, params: &mut Kv) -> String ! alloc
+    p = router_norm_path(path)
+    n = self.items.len()
+    i = 0
+    while i < n
+        parts = sk_split_char(self.items.get(i), 9)
+        if parts.len() == 3
+            if str_eq(parts.get(0), method) != 0
+                tmp = Kv.new()
+                if router_match_one(parts.get(1), &p, &mut tmp) != 0
+                    x = params.merge(&tmp)
+                    return parts.get(2).clone()
+        i = i + 1
+    ""
+
+# ¿La ruta existe con otro método? (para responder 405 en vez de 404)
+method Routes.path_exists(&self, path: &String) -> Int ! alloc
+    p = router_norm_path(path)
+    n = self.items.len()
+    i = 0
+    while i < n
+        parts = sk_split_char(self.items.get(i), 9)
+        if parts.len() == 3
+            tmp = Kv.new()
+            if router_match_one(parts.get(1), &p, &mut tmp) != 0
+                return 1
+        i = i + 1
+    0
+
+fn target_controller(target: &String) -> String ! alloc
+    h = sk_index_of(target, &"#")
+    if h < 0
+        return target.clone()
+    str_slice(target, 0, h)
+
+fn target_action(target: &String) -> String ! alloc
+    h = sk_index_of(target, &"#")
+    if h < 0
+        return ""
+    str_slice(target, h + 1, str_len(target))
+
+# Listado legible (como `rails routes`).
+method Routes.table(&self) -> String ! alloc
+    out = ""
+    n = self.items.len()
+    i = 0
+    while i < n
+        parts = sk_split_char(self.items.get(i), 9)
+        if parts.len() == 3
+            v = parts.get(0).clone()
+            while str_len(&v) < 7
+                v = v + " "
+            p = parts.get(1).clone()
+            while str_len(&p) < 32
+                p = p + " "
+            out = out + v + p + parts.get(2) + "\n"
+        i = i + 1
+    out

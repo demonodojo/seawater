@@ -1,0 +1,68 @@
+import "../../app.sal"
+import "support/assert.sal"
+
+fn get(path: &String, cookie: &String) -> String ! alloc
+    "GET " + path + " HTTP/1.1\r\nHost: x\r\nCookie: " + cookie + "\r\n\r\n"
+
+fn main() -> Int ! io, alloc
+    f = 0
+    routes = Routes.new()
+    x = routes.root(&"home#index")
+    x = routes.resources_only(&"posts", &"index,create")
+    c = Ctx.new(&get(&"/", &""), &routes, &"k", &"tests/sal/views")
+    f = f + ck_str(c.controller.clone(), "home", 1)
+    f = f + ck_str(c.action.clone(), "index", 2)
+    f = f + ck_int(c.is_action(&"home#index"), 1, 3)
+    f = f + ck_int(str_len(&c.csrf), 32, 4)
+    pre = sw_pre(&c, &"tests/sal/views", &routes)
+    f = f + ck_int(pre.status, 0, 5)
+
+    c2 = Ctx.new(&get(&"/zzz", &""), &routes, &"k", &"v")
+    f = f + ck_int(sw_pre(&c2, &"tests/sal/views", &routes).status, 404, 6)
+    c3 = Ctx.new(&"DELETE /posts HTTP/1.1\r\nHost: x\r\n\r\n", &routes, &"k", &"v")
+    f = f + ck_int(sw_pre(&c3, &"tests/sal/views", &routes).status, 405, 7)
+    c4 = Ctx.new(&"POST /posts HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n", &routes, &"k", &"v")
+    f = f + ck_int(sw_pre(&c4, &"tests/sal/views", &routes).status, 422, 8)
+
+    # token válido a través de la cookie de sesión
+    resp = Response.text("hi")
+    wire = sw_finish(&c, &mut resp, &"k", 0)
+    start = sk_index_of(&wire, &"_sw_session=")
+    f = f + ck_int(start > 0, 1, 9)
+    ck = str_slice(&wire, start, sk_index_from(&wire, &"; Path", start))
+    body = "authenticity_token=" + c.csrf.clone()
+    raw = "POST /posts HTTP/1.1\r\nHost: x\r\nCookie: " + ck + "\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + int_to_str(str_len(&body)) + "\r\n\r\n" + body
+    c5 = Ctx.new(&raw, &routes, &"k", &"v")
+    f = f + ck_str(c5.csrf.clone(), c.csrf, 10)
+    f = f + ck_int(sw_pre(&c5, &"tests/sal/views", &routes).status, 0, 11)
+    # cookie manipulada: se descarta la sesión
+    c6 = Ctx.new(&raw, &routes, &"otra-clave", &"v")
+    f = f + ck_int(sw_pre(&c6, &"tests/sal/views", &routes).status, 422, 12)
+
+    # flash: se escribe en una petición y se consume en la siguiente, una sola vez
+    x = c5.flash_set(&"notice", "ok")
+    r5 = Response.text(".")
+    w2 = sw_finish(&c5, &mut r5, &"k", 0)
+    s2 = sk_index_of(&w2, &"_sw_session=")
+    ck2 = str_slice(&w2, s2, sk_index_from(&w2, &"; Path", s2))
+    c7 = Ctx.new(&get(&"/", &ck2), &routes, &"k", &"v")
+    f = f + ck_str(c7.flash.get(&"notice"), "ok", 13)
+    r7 = Response.text(".")
+    w3 = sw_finish(&c7, &mut r7, &"k", 0)
+    s3 = sk_index_of(&w3, &"_sw_session=")
+    ck3 = str_slice(&w3, s3, sk_index_from(&w3, &"; Path", s3))
+    c8 = Ctx.new(&get(&"/", &ck3), &routes, &"k", &"v")
+    f = f + ck_int(c8.flash.has(&"notice"), 0, 14)
+
+    c9 = Ctx.new(&get(&"/shared/_note.html.tpl", &""), &routes, &"k", &"v")
+    f = f + ck_int(sw_static(&c9, &"tests/sal/views").status, 200, 15)
+    c10 = Ctx.new(&get(&"/../Sal.toml", &""), &routes, &"k", &"v")
+    f = f + ck_int(sw_static(&c10, &"tests/sal/views").status, 0, 16)
+    p = c.permit(&"post", &"title")
+    f = f + ck_int(p.len(), 0, 17)
+    f = f + ck_str(sw_mime(&"/a/app.CSS"), "text/css; charset=utf-8", 18)
+    f = f + ck_str(sw_mime(&"/x.png"), "image/png", 19)
+    f = f + ck_str(sw_mime(&"/x.tar.gz"), "application/octet-stream", 20)
+    f = f + ck_str(sw_mime(&"/dir.v2/file"), "application/octet-stream", 21)
+    f = f + ck_str(sw_extension(&"/a.b/c"), "", 22)
+    f

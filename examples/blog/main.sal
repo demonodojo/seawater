@@ -1,0 +1,4 @@
+import "seawater/server.sal"
+
+fn main() -> Int ! io, alloc
+    sw_run()

@@ -1,0 +1,156 @@
+# seawater/request.sal — petición HTTP entrante.
+#
+# `Request.new(raw)` convierte el texto de la petición en un `Request`. Los nombres de cabecera van en
+# minúsculas. `params` mezcla query string, formulario (urlencoded), objeto JSON de primer nivel y,
+# después de enrutar, los segmentos de la ruta (`:id`). Las claves estilo Rails `post[title]` se
+# conservan literalmente; `r.param2("post", "title")` las lee.
+# `_method` en un formulario (PUT/PATCH/DELETE) sustituye al método POST.
+
+import "util.sal"
+import "salkit/strbuf.sal"
+import "salkit/json.sal"
+
+struct Request
+    method: String
+    path: String
+    query: String
+    body: String
+    headers: Kv
+    params: Kv
+    cookies: Kv
+    ok: Int
+
+method Request.header(&self, name: &String) -> String ! alloc
+    self.headers.get(name)
+
+method Request.param(&self, name: &String) -> String ! alloc
+    self.params.get(name)
+
+method Request.param2(&self, scope: &String, name: &String) -> String ! alloc
+    self.params.get(&(scope + "[" + name + "]"))
+
+method Request.cookie(&self, name: &String) -> String ! alloc
+    self.cookies.get(name)
+
+method Request.is_json(&self) -> Int ! alloc
+    if sk_contains(&self.headers.get(&"content-type"), &"json") != 0
+        return 1
+    if sk_ends_with(&self.path, &".json") != 0
+        return 1
+    if sk_contains(&self.headers.get(&"accept"), &"application/json") != 0
+        if sk_contains(&self.headers.get(&"accept"), &"text/html") == 0
+            return 1
+    0
+
+# "a=1; b=2" -> kv
+fn req_parse_cookies(h: &String) -> Kv ! alloc
+    kv = Kv.new()
+    parts = sk_split_char(h, 59)
+    n = parts.len()
+    i = 0
+    while i < n
+        p = sk_trim(parts.get(i))
+        e = sk_index_of(&p, &"=")
+        if e > 0
+            k = str_slice(&p, 0, e)
+            x = kv.set(&k, str_slice(&p, e + 1, str_len(&p)))
+        i = i + 1
+    kv
+
+# Aplana un objeto JSON de primer nivel dentro de params (y un nivel anidado como `a[b]`).
+fn req_json_params(params: &mut Kv, body: &String) -> Int ! alloc
+    d = json_parse(body)
+    if json_ok(&d) == 0
+        return 0
+    root = json_root(&d)
+    if json_is_object(&d, root) == 0
+        return 0
+    c = json_first(&d, root)
+    while c >= 0
+        k = json_key(&d, c).clone()
+        if json_is_object(&d, c) != 0
+            g = json_first(&d, c)
+            while g >= 0
+                key = k + "[" + json_key(&d, g).clone() + "]"
+                x = params.set(&key, json_str(&d, g).clone())
+                g = json_next(&d, g)
+        elsif json_kind(&d, c) == 2
+            x = params.set(&k, "true")
+        elsif json_kind(&d, c) == 1
+            x = params.set(&k, "false")
+        else
+            x = params.set(&k, json_str(&d, c).clone())
+        c = json_next(&d, c)
+    1
+
+# Posición del fin de cabeceras (\r\n\r\n) o -1.
+fn req_header_end(raw: &String) -> Int
+    sk_index_of(raw, &"\r\n\r\n")
+
+static Request.bad() -> Request ! alloc
+    Request("GET", "/", "", "", Kv.new(), Kv.new(), Kv.new(), 0)
+
+init Request(raw: String) ! alloc
+    hend = req_header_end(&raw)
+    if hend < 0
+        return Request.bad()
+    head = str_slice(&raw, 0, hend)
+    body = str_slice(&raw, hend + 4, str_len(&raw))
+    lines = sk_split_lines(&head)
+    if lines.len() == 0
+        return Request.bad()
+    first = lines.get(0)
+    sp1 = sk_index_of(first, &" ")
+    if sp1 <= 0
+        return Request.bad()
+    method = str_slice(first, 0, sp1)
+    rest = str_slice(first, sp1 + 1, str_len(first))
+    sp2 = sk_index_of(&rest, &" ")
+    target = rest.clone()
+    if sp2 >= 0
+        target = str_slice(&rest, 0, sp2)
+    q = sk_index_of(&target, &"?")
+    path = target.clone()
+    query = ""
+    if q >= 0
+        path = str_slice(&target, 0, q)
+        query = str_slice(&target, q + 1, str_len(&target))
+    headers = Kv.new()
+    n = lines.len()
+    i = 1
+    while i < n
+        line = lines.get(i)
+        c = sk_index_of(line, &":")
+        if c > 0
+            hk = sk_lower(&str_slice(line, 0, c))
+            hv = sk_trim(&str_slice(line, c + 1, str_len(line)))
+            x = headers.set(&hk, hv)
+        i = i + 1
+    clen = headers.get_int(&"content-length")
+    if clen >= 0
+        if str_len(&body) > clen
+            body = str_slice(&body, 0, clen)
+    params = parse_query(&query)
+    ctype = sk_lower(&headers.get(&"content-type"))
+    if sk_contains(&ctype, &"application/x-www-form-urlencoded") != 0
+        x = params.merge(&parse_query(&body))
+    elsif sk_contains(&ctype, &"json") != 0
+        x = req_json_params(&mut params, &body)
+    if str_eq(&method, &"POST") != 0
+        ov = params.get(&"_method")
+        if str_len(&ov) > 0
+            m2 = ov.clone()
+            if str_eq(&m2, &"put") != 0
+                m2 = "PUT"
+            elsif str_eq(&m2, &"patch") != 0
+                m2 = "PATCH"
+            elsif str_eq(&m2, &"delete") != 0
+                m2 = "DELETE"
+            if str_eq(&m2, &"PUT") != 0
+                method = "PUT"
+            elsif str_eq(&m2, &"PATCH") != 0
+                method = "PATCH"
+            elsif str_eq(&m2, &"DELETE") != 0
+                method = "DELETE"
+    cookies = req_parse_cookies(&headers.get(&"cookie"))
+    Request(method, path, query, body, headers, params, cookies, 1)

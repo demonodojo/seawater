@@ -1,0 +1,78 @@
+import "seawater/controller.sal"
+import "app/models/post.sal"
+import "salkit/json.sal"
+
+fn form_ctx(post_json: &String, errors: &Kv, action: &String, verb: &String) -> String ! alloc
+    "{\"post\":" + post_json + ",\"errors\":" + kv_to_json(errors) + ",\"form_action\":" + json_quote(action) + ",\"form_method\":" + json_quote(verb) + "}"
+
+fn posts_index(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    rows = Post.all(db)
+    if c.wants_json() != 0
+        return Response.json(rows)
+    c.render(&"posts/index", &("{\"posts\":" + rows + "}"))
+
+fn posts_show(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    rec = Post.find(db, c.param_int(&"id"))
+    if rec.persisted() == 0
+        return Response.not_found()
+    if c.wants_json() != 0
+        return Response.json(rec.to_json())
+    c.render(&"posts/show", &("{\"post\":" + rec.to_json() + "}"))
+
+fn posts_new(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    c.render(&"posts/new", &form_ctx(&"{}", &Kv.new(), &"/posts", &"post"))
+
+fn posts_create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    attrs = c.permit(&"post", &"title,body")
+    rec = Post.new(&attrs)
+    if rec.valid() == 0
+        ctx = form_ctx(&rec.to_json(), &rec.errors(), &"/posts", &"post")
+        return c.render_status_view(422, &"posts/new", &ctx)
+    saved = rec.save(db)
+    if saved.persisted() == 0
+        return Response.error(&db_last_error(db))
+    x = c.flash_set(&"notice", "Post creado")
+    Response.redirect(&("/posts/" + int_to_str(saved.id)))
+
+fn posts_edit(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    rec = Post.find(db, c.param_int(&"id"))
+    if rec.persisted() == 0
+        return Response.not_found()
+    x = c.render(&"posts/edit", &form_ctx(&rec.to_json(), &Kv.new(), &("/posts/" + c.param(&"id")), &"patch"))
+    x
+
+fn posts_update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    id = c.param_int(&"id")
+    attrs = c.permit(&"post", &"title,body")
+    rec = Post.new(&attrs)
+    rec.id = id
+    if rec.valid() == 0
+        ctx = form_ctx(&rec.to_json(), &rec.errors(), &("/posts/" + int_to_str(id)), &"patch")
+        return c.render_status_view(422, &"posts/edit", &ctx)
+    saved = rec.save(db)
+    if saved.persisted() == 0
+        return Response.not_found()
+    x = c.flash_set(&"notice", "Post actualizado")
+    Response.redirect(&("/posts/" + int_to_str(id)))
+
+fn posts_destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    n = Post.destroy(db, c.param_int(&"id"))
+    x = c.flash_set(&"notice", "Post eliminado")
+    Response.redirect(&"/posts")
+
+fn posts_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    if c.action_is(&"index") != 0
+        return posts_index(c, db)
+    if c.action_is(&"show") != 0
+        return posts_show(c, db)
+    if c.action_is(&"new") != 0
+        return posts_new(c, db)
+    if c.action_is(&"create") != 0
+        return posts_create(c, db)
+    if c.action_is(&"edit") != 0
+        return posts_edit(c, db)
+    if c.action_is(&"update") != 0
+        return posts_update(c, db)
+    if c.action_is(&"destroy") != 0
+        return posts_destroy(c, db)
+    Response.not_found()

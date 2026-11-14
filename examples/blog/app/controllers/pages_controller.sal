@@ -1,0 +1,14 @@
+import "seawater/controller.sal"
+
+fn pages_home(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    c.render(&"pages/home", &"{\"title\":\"Seawater\"}")
+
+fn pages_health(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    Response.json("{\"status\":\"ok\"}")
+
+fn pages_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    if c.action_is(&"home") != 0
+        return pages_home(c, db)
+    if c.action_is(&"health") != 0
+        return pages_health(c, db)
+    Response.not_found()

@@ -1,0 +1,28 @@
+import "../../util.sal"
+import "support/assert.sal"
+
+fn main() -> Int ! io, alloc
+    f = 0
+    kv = Kv.new()
+    x = kv.set(&"a", "1")
+    x = kv.set(&"b", "dos")
+    x = kv.set(&"a", "uno")
+    f = f + ck_int(kv.len(), 2, 1)
+    f = f + ck_str(kv.get(&"a"), "uno", 2)
+    f = f + ck_str(kv.get(&"zz"), "", 3)
+    f = f + ck_int(kv.has(&"b"), 1, 4)
+    x = kv.remove(&"b")
+    f = f + ck_int(kv.has(&"b"), 0, 5)
+    f = f + ck_str(url_decode(&"a%20b+c%41%zz%4"), "a b cA%zz%4", 6)
+    f = f + ck_str(url_encode(&"a b&c/ñ"), "a+b%26c%2F%C3%B1", 7)
+    q = parse_query(&"x=1&name=Ana%20Mar&flag&y=")
+    f = f + ck_str(q.get(&"name"), "Ana Mar", 8)
+    f = f + ck_int(q.has(&"flag"), 1, 9)
+    f = f + ck_str(q.get(&"y"), "", 10)
+    f = f + ck_int(q.get_int(&"x"), 1, 11)
+    f = f + ck_str(html_escape(&"<a href=\"x\">&'</a>"), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;", 12)
+    f = f + ck_str(html_escape(&"plain"), "plain", 13)
+    f = f + ck_int(sw_secure_eq(&"abc", &"abc"), 1, 14)
+    f = f + ck_int(sw_secure_eq(&"abc", &"abd"), 0, 15)
+    f = f + ck_str(str_capitalize(&"hola"), "Hola", 16)
+    f

@@ -1,0 +1,124 @@
+# seawater/app.sal — el pipeline de una petición (sin sockets, se puede probar en proceso).
+#
+#   c    = Ctx.new(raw, routes, secret, views_dir)   # parsea, enruta, carga sesión/flash/CSRF
+#   pre  = sw_pre(&c, public_dir, routes)            # 404 / 405 / estáticos / CSRF. status 0 = continuar
+#   resp = <dispatch del controlador>                # si pre.status == 0
+#   wire = sw_finish(&c, &mut resp, secret, ms)      # cookie de sesión, cabeceras de seguridad
+#
+# `server.sal` los une con el bucle de aceptación y el dispatch de la aplicación.
+
+import "util.sal"
+import "request.sal"
+import "response.sal"
+import "router.sal"
+import "session.sal"
+import "controller.sal"
+import "salkit/strbuf.sal"
+import "salkit/fsx.sal"
+import "io/io.sal"
+import "io/time.sal"
+
+# extensión=tipo, separados por '|'. Para añadir un tipo basta con una entrada.
+fn sw_mime_table() -> String
+    "html=text/html; charset=utf-8|css=text/css; charset=utf-8|js=application/javascript; charset=utf-8|json=application/json|svg=image/svg+xml|png=image/png|jpg=image/jpeg|jpeg=image/jpeg|gif=image/gif|webp=image/webp|ico=image/x-icon|txt=text/plain; charset=utf-8|woff2=font/woff2|pdf=application/pdf"
+
+# Extensión (sin punto, en minúsculas) del último segmento de la ruta, o "".
+fn sw_extension(path: &String) -> String ! alloc
+    i = str_len(path) - 1
+    while i >= 0
+        c = str_char(path, i)
+        if c == 47
+            return ""
+        if c == 46
+            return sk_lower(&str_slice(path, i + 1, str_len(path)))
+        i = i - 1
+    ""
+
+fn sw_mime(path: &String) -> String ! alloc
+    ext = sw_extension(path)
+    entries = sk_split_char(&sw_mime_table(), 124)
+    n = entries.len()
+    i = 0
+    while i < n
+        e = entries.get(i)
+        eq = sk_index_of(e, &"=")
+        if eq > 0
+            if str_eq(&str_slice(e, 0, eq), &ext) != 0
+                return str_slice(e, eq + 1, str_len(e))
+        i = i + 1
+    "application/octet-stream"
+
+# Sirve public/<path> para GET/HEAD con extensión. status 0 si no aplica.
+fn sw_static(c: &Ctx, public_dir: &String) -> Response ! io, alloc
+    miss = Response(0, "", Kv.new(), List.new[String]())
+    m = c.req.method.clone()
+    if str_eq(&m, &"GET") == 0
+        if str_eq(&m, &"HEAD") == 0
+            return miss
+    p = c.req.path.clone()
+    if sk_contains(&p, &"..") != 0
+        return miss
+    if sk_contains(&p, &"\\") != 0
+        return miss
+    if sk_index_of(&p, &".") < 0
+        return miss
+    full = public_dir + p
+    if fsx_is_file(&full) == 0
+        return miss
+    body = fsx_read_text(&full)
+    r = Response.new(200, &sw_mime(&p), body)
+    x = r.headers.set(&"Cache-Control", "public, max-age=3600")
+    r
+
+fn sw_csrf_exempt(c: &Ctx) -> Int ! alloc
+    if sk_starts_with(&c.req.path, &"/api/") != 0
+        return 1
+    0
+
+fn sw_is_safe_method(m: &String) -> Int
+    if str_eq(m, &"GET") != 0
+        return 1
+    if str_eq(m, &"HEAD") != 0
+        return 1
+    if str_eq(m, &"OPTIONS") != 0
+        return 1
+    0
+
+# Respuesta de pre-proceso. status 0 = el controlador debe responder.
+fn sw_pre(c: &Ctx, public_dir: &String, routes: &Routes) -> Response ! io, alloc
+    if c.req.ok == 0
+        return Response.with_status(400, "<h1>400 Bad Request</h1>")
+    if str_len(&c.controller) == 0
+        st = sw_static(c, public_dir)
+        if st.status != 0
+            return st
+        if routes.path_exists(&c.req.path) != 0
+            return Response.with_status(405, "<h1>405 Method Not Allowed</h1>")
+        return Response.not_found()
+    if sw_is_safe_method(&c.req.method) == 0
+        if sw_csrf_exempt(c) == 0
+            tok = c.req.param(&"authenticity_token")
+            if str_len(&tok) == 0
+                tok = c.req.header(&"x-csrf-token")
+            if sw_secure_eq(&tok, &c.csrf) == 0
+                return Response.with_status(422, "<h1>422 Invalid CSRF token</h1>")
+    Response(0, "", Kv.new(), List.new[String]())
+
+# Aplica sesión y cabeceras, y serializa. `ms` = duración para el log.
+fn sw_finish(c: &Ctx, r: &mut Response, secret: &String, ms: Int) -> String ! io, alloc
+    x = r.set_cookie(&session_cookie_name(), session_dump(&c.session, secret), 1209600)
+    if r.headers.has(&"X-Frame-Options") == 0
+        y = r.headers.set(&"X-Frame-Options", "SAMEORIGIN")
+    if r.headers.has(&"Referrer-Policy") == 0
+        y = r.headers.set(&"Referrer-Policy", "strict-origin-when-cross-origin")
+    head = 0
+    if str_eq(&c.req.method, &"HEAD") != 0
+        head = 1
+    r.wire(head)
+
+fn sw_log(c: &Ctx, r: &Response, ms: Int) -> Int ! io, alloc
+    tgt = ""
+    if str_len(&c.controller) > 0
+        tgt = " [" + c.controller + "#" + c.action + "]"
+    line = c.req.method.clone() + " " + c.req.path + " -> " + int_to_str(r.status) + " (" + int_to_str(ms) + "ms)" + tgt + "\n"
+    write_str_fd(1, &line)

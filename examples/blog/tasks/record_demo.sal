@@ -1,0 +1,63 @@
+# Demostración de seawater/record.sal contra Postgres: sal run tasks/record_demo.sal
+import "seawater/record.sal"
+import "io/io.sal"
+
+fn say(s: &String) -> Int ! io, alloc
+    write_str_fd(1, &(str_slice(s, 0, str_len(s)) + "\n"))
+
+fn main() -> Int ! io, alloc
+    db = Db.new()
+    e = db_exec(&mut db, &"DROP TABLE IF EXISTS rd_comments; DROP TABLE IF EXISTS rd_articles")
+    e = db_exec(&mut db, &"CREATE TABLE rd_articles (id bigserial PRIMARY KEY, title text NOT NULL, slug text, views bigint, price numeric, published boolean DEFAULT false, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())")
+    e = db_exec(&mut db, &"CREATE TABLE rd_comments (id bigserial PRIMARY KEY, article_id bigint, body text)")
+    rules = "title:presence,length=3..40;slug:unique;price:numeric"
+
+    a = Record.build(&"rd_articles", &Kv.new())
+    x = a.validates(&rules)
+    x = a.set(&"title", "ab")
+    x = say(&("1 invalido save=" + int_to_str(a.save(&mut db)) + " errores=" + int_to_str(a.errors().len())))
+    x = a.set(&"title", "Primero")
+    x = a.set(&"slug", "primero")
+    x = a.set(&"views", "")
+    x = a.set(&"price", "9.50")
+    x = say(&("2 save=" + int_to_str(a.save(&mut db)) + " id=" + a.get(&"id") + " views=" + a.get(&"views") + " json=" + a.to_json()))
+
+    b = Record.build(&"rd_articles", &Kv.new())
+    x = b.validates(&rules)
+    x = b.set(&"title", "Segundo")
+    x = b.set(&"slug", "primero")
+    x = say(&("3 slug duplicado save=" + int_to_str(b.save(&mut db)) + " err=" + b.errors().get(&"slug")))
+    x = b.set(&"slug", "segundo")
+    x = say(&("4 save=" + int_to_str(b.save(&mut db)) + " id=" + b.get(&"id")))
+
+    p = Record.find(&mut db, &"rd_articles", a.id())
+    x = say(&("5 find persisted=" + int_to_str(p.persisted()) + " cambios=" + int_to_str(sk_sl_len(&p.changed()))))
+    x = p.set(&"title", "Primero editado")
+    x = say(&("6 cambios=" + int_to_str(sk_sl_len(&p.changed())) + " save=" + int_to_str(p.save(&mut db)) + " title=" + p.get(&"title") + " cambios=" + int_to_str(sk_sl_len(&p.changed()))))
+    x = say(&("7 no existe persisted=" + int_to_str(Record.find(&mut db, &"rd_articles", 9999).persisted())))
+
+    e = db_exec(&mut db, &("INSERT INTO rd_comments (article_id, body) VALUES (" + p.get(&"id") + ", 'uno'), (" + p.get(&"id") + ", 'dos')"))
+    x = say(&("8 has_many=" + p.has_many(&mut db, &"rd_comments", &"article_id")))
+    c = Record.find_by(&mut db, &"rd_comments", &"body", &"dos")
+    x = say(&("9 belongs_to=" + c.belongs_to(&mut db, &"rd_articles", &"article_id").get(&"title")))
+
+    x = say(&("10 count=" + int_to_str(Query.from(&"rd_articles").count(&mut db)) + " where=" + int_to_str(Query.from(&"rd_articles").where(&"slug", &"segundo").count(&mut db))))
+    x = say(&("11 pluck=" + Query.from(&"rd_articles").order(&"id").pluck(&mut db, &"title")))
+    x = say(&("12 with_many=" + Query.from(&"rd_articles").where(&"id", &p.get(&"id")).with_many(&"rd_comments", &"article_id", &"comments").first(&mut db)))
+    x = say(&("13 update_all=" + int_to_str(Query.from(&"rd_articles").where_op(&"id", &">", &"0").update_all(&mut db, &kv_one(&"published", "true")))))
+    x = say(&("14 publicados=" + int_to_str(Query.from(&"rd_articles").where(&"published", &"true").count(&mut db))))
+    x = say(&("15 page=" + Query.from(&"rd_articles").order(&"id").page(2, 1).all(&mut db)))
+
+    e = db_begin(&mut db)
+    x = b.destroy(&mut db)
+    x = say(&("16 en tx: count=" + int_to_str(Query.from(&"rd_articles").count(&mut db))))
+    e = db_rollback_tx(&mut db)
+    x = say(&("17 tras rollback: count=" + int_to_str(Query.from(&"rd_articles").count(&mut db))))
+    x = say(&("18 destroy=" + int_to_str(b.destroy(&mut db)) + " delete_all=" + int_to_str(Query.from(&"rd_comments").delete_all(&mut db))))
+    e = db_exec(&mut db, &"DROP TABLE rd_comments; DROP TABLE rd_articles")
+    0
+
+fn kv_one(k: &String, v: String) -> Kv ! alloc
+    kv = Kv.new()
+    x = kv.set(k, v)
+    kv

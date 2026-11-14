@@ -1,0 +1,320 @@
+#!/usr/bin/env bash
+# seawater — utilidad de línea de comandos (los programas sal no reciben argv, así que esto es un script).
+#   seawater new <nombre>          crea una aplicación
+#   seawater server [puerto]       compila y arranca (PORT=3000)
+#   seawater migrate | rollback    aplica / revierte migraciones (DATABASE_URL)
+#   seawater generate controller <nombre>
+#   seawater generate model <nombre> campo:tipo ...   (string text integer boolean float)
+#   seawater generate scaffold <nombre> campo:tipo ... modelo + migración + controlador + vistas + rutas
+#   seawater test                  sal test
+set -euo pipefail
+FW="$(cd "$(dirname "$0")/.." && pwd)"
+SAL=${SAL_BIN:-sal}
+cmd=${1:-help}; shift || true
+case "$cmd" in
+  new)
+    name=${1:?uso: seawater new <nombre>}
+    mkdir -p "$name"/{config,app/controllers,app/views/layouts,app/views/pages,db/migrate,public,tasks,tests/sal}
+    cd "$name"
+    cat > Sal.toml <<TOML
+[package]
+name = "$name"
+version = "0.1.0"
+
+[dependencies]
+io = { std = "io" }
+salkit = { path = "$FW/../salkit" }
+pgsal = { path = "$FW/../pgsal" }
+seawater = { path = "$FW" }
+TOML
+    printf 'import "seawater/server.sal"\n\nfn main() -> Int ! io, alloc\n    sw_run()\n' > main.sal
+    cat > config/routes.sal <<'SAL'
+import "seawater/router.sal"
+import "seawater/controller.sal"
+import "app/controllers/pages_controller.sal"
+# seawater:imports
+
+fn app_routes() -> Routes ! alloc
+    r = Routes.new()
+    x = r.root(&"pages#home")
+    # seawater:routes
+    r
+
+fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    if c.controller_is(&"pages") != 0
+        return pages_dispatch(c, db)
+    # seawater:dispatch
+    Response.not_found()
+SAL
+    cat > app/controllers/pages_controller.sal <<'SAL'
+import "seawater/controller.sal"
+
+fn pages_home(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+    c.render(&"pages/home", &"{\"title\":\"Bienvenido\"}")
+
+fn pages_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+    if c.action_is(&"home") != 0
+        return pages_home(c, db)
+    Response.not_found()
+SAL
+    printf '<!doctype html>\n<html><head><meta charset="utf-8"><title>{{ title }}</title></head>\n<body>{{{ yield }}}</body></html>\n' > app/views/layouts/application.html.tpl
+    printf '<h1>{{ title }}</h1>\n' > app/views/pages/home.html.tpl
+    for t in migrate:applied rollback:reverted; do
+      printf 'import "seawater/migrate.sal"\nimport "io/io.sal"\n\nfn main() -> Int ! io, alloc\n    db = Db.new()\n    n = db_%s(&mut db, &"db/migrate")\n    if n < 0\n        x = write_str_fd(2, &("error: " + db_last_error(&db) + "\\n"))\n        return 1\n    write_str_fd(1, &("ok: " + int_to_str(n) + "\\n"))\n' "$( [[ ${t%%:*} == migrate ]] && echo migrate || echo rollback )" > tasks/${t%%:*}.sal
+    done
+    $SAL install
+    echo "Aplicación creada en $name. Entra y ejecuta: seawater server" ;;
+  server)
+    export PORT=${1:-${PORT:-3000}}
+    $SAL build main.sal -o target/app >/dev/null
+    while true; do target/app || true; echo "proceso terminado; reiniciando en 1s" >&2; sleep 1; done ;;
+  migrate)  $SAL run tasks/migrate.sal ;;
+  rollback) $SAL run tasks/rollback.sal ;;
+  test)     $SAL test ;;
+  generate)
+    kind=${1:?controller|model|scaffold}; n=${2:?nombre}
+    case "$kind" in
+      controller)
+        mkdir -p app/views/$n
+        printf 'import "seawater/controller.sal"\n\nfn %s_index(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    c.render(&"%s/index", &"{}")\n\nfn %s_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    if c.action_is(&"index") != 0\n        return %s_index(c, db)\n    Response.not_found()\n' "$n" "$n" "$n" "$n" > app/controllers/${n}_controller.sal
+        printf '<h1>%s#index</h1>\n' "$n" > app/views/$n/index.html.tpl
+        echo "Añade en config/routes.sal: el import, r.get(&\"/$n\", &\"$n#index\") y una rama controller_is(&\"$n\") en app_dispatch." ;;
+      scaffold)
+        shift 2 || true
+        T=${n}s; M=$n; C=${n^}
+        "$0" generate model "$n" "$@"
+        mkdir -p app/controllers app/views/$T
+        permit=""; th=""; td=""; show=""; form=""
+        for spec in "$@"; do
+          f=${spec%%:*}; t=${spec#*:}; [[ $spec == *:* ]] || t=string
+          permit="${permit:+$permit,}$f"
+          th="$th<th>$f</th>"
+          td="$td<td>{{ r.$f }}</td>"
+          show="$show<p><strong>$f:</strong> {{ $M.$f }}</p>
+"
+          case "$t" in
+            text) form="$form  <p><label>$f<br><textarea name=\"$M[$f]\">{{ $M.$f }}</textarea></label></p>
+" ;;
+            boolean) form="$form  <p><label><input type=\"hidden\" name=\"$M[$f]\" value=\"0\"><input type=\"checkbox\" name=\"$M[$f]\" value=\"1\" {% if $M.$f %}checked{% end %}> $f</label></p>
+" ;;
+            integer) form="$form  <p><label>$f<br><input type=\"number\" name=\"$M[$f]\" value=\"{{ $M.$f }}\"></label></p>
+" ;;
+            *) form="$form  <p><label>$f<br><input name=\"$M[$f]\" value=\"{{ $M.$f }}\"></label></p>
+" ;;
+          esac
+        done
+        cat > app/controllers/${T}_controller.sal <<SAL
+import "seawater/controller.sal"
+import "app/models/$M.sal"
+import "salkit/json.sal"
+
+fn ${T}_form_ctx(rec_json: &String, errors: &Kv, action: &String, verb: &String) -> String ! alloc
+    "{\"$M\":" + rec_json.clone() + ",\"errors\":" + kv_to_json(errors) + ",\"form_action\":" + json_quote(action) + ",\"form_method\":" + json_quote(verb) + "}"
+
+fn ${T}_index(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    rows = $C.all(db)
+    if c.wants_json() != 0
+        return Response.json(rows)
+    c.render(&"$T/index", &("{\"$T\":" + rows + "}"))
+
+fn ${T}_show(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    rec = $C.find(db, c.param_int(&"id"))
+    if rec.persisted() == 0
+        return Response.not_found()
+    if c.wants_json() != 0
+        return Response.json(rec.to_json())
+    c.render(&"$T/show", &("{\"$M\":" + rec.to_json() + "}"))
+
+fn ${T}_new(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    c.render(&"$T/new", &${T}_form_ctx(&$C.new(&Kv.new()).to_json(), &Kv.new(), &"/$T", &"post"))
+
+fn ${T}_create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    rec = $C.new(&c.permit(&"$M", &"$permit"))
+    if rec.valid() == 0
+        return c.render_status_view(422, &"$T/new", &${T}_form_ctx(&rec.to_json(), &rec.errors(), &"/$T", &"post"))
+    saved = rec.save(db)
+    if saved.persisted() == 0
+        return Response.error(&db_last_error(db))
+    x = c.flash_set(&"notice", "$C creado")
+    Response.redirect(&("/$T/" + int_to_str(saved.id)))
+
+fn ${T}_edit(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    rec = $C.find(db, c.param_int(&"id"))
+    if rec.persisted() == 0
+        return Response.not_found()
+    c.render(&"$T/edit", &${T}_form_ctx(&rec.to_json(), &Kv.new(), &("/$T/" + c.param(&"id")), &"patch"))
+
+fn ${T}_update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    id = c.param_int(&"id")
+    rec = $C.new(&c.permit(&"$M", &"$permit"))
+    rec.id = id
+    if rec.valid() == 0
+        return c.render_status_view(422, &"$T/edit", &${T}_form_ctx(&rec.to_json(), &rec.errors(), &("/$T/" + int_to_str(id)), &"patch"))
+    saved = rec.save(db)
+    if saved.persisted() == 0
+        return Response.not_found()
+    x = c.flash_set(&"notice", "$C actualizado")
+    Response.redirect(&("/$T/" + int_to_str(id)))
+
+fn ${T}_destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    n = $C.destroy(db, c.param_int(&"id"))
+    x = c.flash_set(&"notice", "$C eliminado")
+    Response.redirect(&"/$T")
+
+fn ${T}_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    if c.action_is(&"index") != 0
+        return ${T}_index(c, db)
+    if c.action_is(&"show") != 0
+        return ${T}_show(c, db)
+    if c.action_is(&"new") != 0
+        return ${T}_new(c, db)
+    if c.action_is(&"create") != 0
+        return ${T}_create(c, db)
+    if c.action_is(&"edit") != 0
+        return ${T}_edit(c, db)
+    if c.action_is(&"update") != 0
+        return ${T}_update(c, db)
+    if c.action_is(&"destroy") != 0
+        return ${T}_destroy(c, db)
+    Response.not_found()
+SAL
+        cat > app/views/$T/index.html.tpl <<TPL
+<h1>$T</h1>
+<p><a href="/$T/new">Nuevo</a></p>
+{% unless $T %}<p>No hay registros.</p>{% end %}
+<table>
+<tr>$th<th></th></tr>
+{% each $T as r %}<tr>$td<td><a href="/$T/{{ r.id }}">Ver</a></td></tr>
+{% end %}</table>
+TPL
+        cat > app/views/$T/show.html.tpl <<TPL
+<h1>$C #{{ $M.id }}</h1>
+$show<p><a href="/$T/{{ $M.id }}/edit">Editar</a> <a href="/$T">Volver</a></p>
+<form method="post" action="/$T/{{ $M.id }}">
+  {{{ csrf_field }}}<input type="hidden" name="_method" value="delete">
+  <button>Eliminar</button>
+</form>
+TPL
+        cat > app/views/$T/_form.html.tpl <<TPL
+{% if errors %}<ul class="errors">{% each errors as e %}<li>{{ e }}</li>{% end %}</ul>{% end %}
+<form method="post" action="{{ form_action }}">
+  {{{ csrf_field }}}
+  {% if form_method == "patch" %}<input type="hidden" name="_method" value="patch">{% end %}
+$form  <button>Guardar</button>
+</form>
+TPL
+        printf '<h1>Nuevo %s</h1>\n{%% render "%s/form" %%}\n' "$M" "$T" > app/views/$T/new.html.tpl
+        printf '<h1>Editar %s</h1>\n{%% render "%s/form" %%}\n' "$M" "$T" > app/views/$T/edit.html.tpl
+        # registro en config/routes.sal mediante los marcadores
+        if grep -q "seawater:routes" config/routes.sal; then
+          sed -i "/# seawater:imports/i import \"app/controllers/${T}_controller.sal\"" config/routes.sal
+          sed -i "/# seawater:routes/i\    x = r.resources(&\"$T\")" config/routes.sal
+          sed -i "/# seawater:dispatch/i\    if c.controller_is(&\"$T\") != 0\n        return ${T}_dispatch(c, db)" config/routes.sal
+          echo "scaffold $C listo y registrado en config/routes.sal. Ejecuta: seawater migrate"
+        else
+          echo "scaffold $C creado. Faltan en config/routes.sal: import, r.resources(&\"$T\") y la rama de ${T}_dispatch"
+        fi ;;
+      model)
+        shift 2 || true
+        low=$n; cls=${n^}; table=${n}s
+        mkdir -p app/models db/migrate
+        num=$(printf '%03d' $(( $(ls db/migrate/*.sql 2>/dev/null | grep -vc '\.down\.sql') + 1 )))
+        cols=""; fields=""; ctor=""; frow=""; attrs=""; errs=""; json=""; first=1
+        for spec in "$@"; do
+          f=${spec%%:*}; t=${spec#*:}; [[ $spec == *:* ]] || t=string
+          case "$t" in
+            string|text) sql=text; st=String; get="attrs.get(&\"$f\")"; row="json_get_str(&d, n, &\"$f\")"
+              att="    x = kv.set(&\"$f\", self.$f.clone())"; err="    x = validate_presence(&mut e, &a, &\"$f\")"; jv="&json_quote(&self.$f)" ;;
+            integer|boolean) sql=$([[ $t == integer ]] && echo bigint || echo boolean); st=Int; get="attrs.get_int(&\"$f\")"; row="json_get_int(&d, n, &\"$f\")"
+              att="    x = kv.set(&\"$f\", int_to_str(self.$f))"; err=""; jv="&int_to_str(self.$f)" ;;
+            float) sql="double precision"; st=String; get="attrs.get(&\"$f\")"; row="json_get_str(&d, n, &\"$f\")"
+              att="    x = kv.set(&\"$f\", self.$f.clone())"; err="    x = validate_numeric(&mut e, &a, &\"$f\")"; jv="&json_quote(&self.$f)" ;;
+            *) echo "tipo desconocido: $t (string text integer boolean float)" >&2; exit 1 ;;
+          esac
+          cols="$cols  $f $sql,
+"
+          fields="$fields    $f: $st
+"
+          ctor="$ctor, $get"; frow="$frow, $row"; attrs="$attrs$att
+"; [[ -n $err ]] && errs="$errs$err
+"
+          [[ $first == 1 ]] || json="$json + \",\" + "; first=0
+          json="${json}jb_kv(&\"$f\", $jv)"
+        done
+        cat > db/migrate/${num}_create_${table}.sql <<SQL
+CREATE TABLE $table (
+  id bigserial PRIMARY KEY,
+${cols}  created_at timestamptz NOT NULL DEFAULT now()
+)
+SQL
+        echo "DROP TABLE $table" > db/migrate/${num}_create_${table}.down.sql
+        cat > app/models/$low.sal <<SAL
+# app/models/$low.sal — modelo $cls (tabla $table). Generado por seawater.
+import "seawater/model.sal"
+import "seawater/util.sal"
+import "salkit/json.sal"
+
+struct $cls
+    id: Int
+$fields
+init $cls(attrs: &Kv) ! alloc
+    $cls(attrs.get_int(&"id")$ctor)
+
+static $cls.from_row(row: &String) -> $cls ! alloc
+    d = json_parse(row)
+    n = json_root(&d)
+    $cls(json_get_int(&d, n, &"id")$frow)
+
+static $cls.all(db: &mut Db) -> String ! io, alloc
+    model_all(db, &"$table", &"id DESC")
+
+# Si no existe devuelve un $cls con id 0 (comprobar con persisted()).
+static $cls.find(db: &mut Db, id: Int) -> $cls ! io, alloc
+    row = model_find(db, &"$table", id)
+    if str_len(&row) == 0
+        return $cls.new(&Kv.new())
+    $cls.from_row(&row)
+
+static $cls.destroy(db: &mut Db, id: Int) -> Int ! io, alloc
+    model_delete(db, &"$table", id)
+
+method $cls.persisted(&self) -> Int
+    if self.id > 0
+        1
+    else
+        0
+
+method $cls.attrs(&self) -> Kv ! alloc
+    kv = Kv.new()
+${attrs}    kv
+
+method $cls.errors(&self) -> Kv ! alloc
+    a = self.attrs()
+    e = Kv.new()
+${errs}    e
+
+method $cls.valid(&self) -> Int ! alloc
+    if self.errors().len() == 0
+        1
+    else
+        0
+
+method $cls.save(&self, db: &mut Db) -> $cls ! io, alloc
+    a = self.attrs()
+    row = ""
+    if self.id > 0
+        row = model_update(db, &"$table", self.id, &a)
+    else
+        row = model_create(db, &"$table", &a)
+    if str_len(&row) == 0
+        return $cls.new(&Kv.new())
+    $cls.from_row(&row)
+
+method $cls.to_json(&self) -> String ! alloc
+    jb_obj(&(jb_kv(&"id", &int_to_str(self.id)) + "," + $json))
+SAL
+        echo "creado app/models/$low.sal y db/migrate/${num}_create_${table}.sql" ;;
+      *) echo "tipo no soportado: $kind" >&2; exit 1 ;;
+    esac ;;
+  *) sed -n '2,8p' "$0" ;;
+esac

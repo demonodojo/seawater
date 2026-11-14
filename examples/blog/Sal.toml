@@ -1,0 +1,9 @@
+[package]
+name = "blog"
+version = "0.1.0"
+
+[dependencies]
+io = { std = "io" }
+salkit = { path = "../../../salkit" }
+pgsal = { path = "../../../pgsal" }
+seawater = { path = "../.." }

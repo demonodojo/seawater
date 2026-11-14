@@ -1,0 +1,120 @@
+# seawater/response.sal — respuesta HTTP y constructores al estilo Rails.
+#
+# Las acciones de un controlador devuelven un `Response`:
+#   Response.html(body)  Response.text(body)  Response.json(json)  Response.with_status(code, body)
+#   Response.redirect(url)   Response.head(code)  Response.not_found()   resp.set_header / resp.set_cookie
+
+import "util.sal"
+import "salkit/strbuf.sal"
+import "io/time.sal"
+
+struct Response
+    status: Int
+    body: String
+    headers: Kv
+    cookies: List[String]
+
+init Response(status: Int, ctype: &String, body: String) ! alloc
+    h = Kv.new()
+    x = h.set(&"Content-Type", ctype.clone())
+    Response(status, body, h, List.new[String]())
+
+static Response.html(body: String) -> Response ! alloc
+    Response.new(200, &"text/html; charset=utf-8", body)
+
+static Response.text(body: String) -> Response ! alloc
+    Response.new(200, &"text/plain; charset=utf-8", body)
+
+static Response.json(json: String) -> Response ! alloc
+    Response.new(200, &"application/json", json)
+
+static Response.with_status(status: Int, body: String) -> Response ! alloc
+    Response.new(status, &"text/html; charset=utf-8", body)
+
+static Response.json_status(status: Int, json: String) -> Response ! alloc
+    Response.new(status, &"application/json", json)
+
+static Response.head(status: Int) -> Response ! alloc
+    Response.new(status, &"text/plain; charset=utf-8", "")
+
+# 302 por defecto; usa redirect_status para 301/303.
+static Response.redirect_status(url: &String, status: Int) -> Response ! alloc
+    r = Response.new(status, &"text/html; charset=utf-8", "<html><body>You are being <a href=\"" + html_escape(url) + "\">redirected</a>.</body></html>")
+    x = r.headers.set(&"Location", url.clone())
+    r
+
+static Response.redirect(url: &String) -> Response ! alloc
+    Response.redirect_status(url, 302)
+
+static Response.not_found() -> Response ! alloc
+    Response.with_status(404, "<h1>404 Not Found</h1>")
+
+static Response.unauthorized() -> Response ! alloc
+    Response.with_status(401, "<h1>401 Unauthorized</h1>")
+
+static Response.forbidden() -> Response ! alloc
+    Response.with_status(403, "<h1>403 Forbidden</h1>")
+
+static Response.unprocessable(body: String) -> Response ! alloc
+    Response.with_status(422, body)
+
+static Response.error(msg: &String) -> Response ! alloc
+    Response.with_status(500, "<h1>500 Internal Server Error</h1><pre>" + html_escape(msg) + "</pre>")
+
+method Response.set_header(&mut self, name: &String, value: String) -> Int ! alloc
+    self.headers.set(name, value)
+
+# Valor de una cabecera de la respuesta ("" si no está).
+method Response.header(&self, name: &String) -> String ! alloc
+    self.headers.get(name)
+
+# Set-Cookie con HttpOnly y SameSite=Lax; `max_age` < 0 = cookie de sesión.
+method Response.set_cookie(&mut self, name: &String, value: String, max_age: Int) -> Int ! alloc
+    c = name.clone() + "=" + value + "; Path=/; HttpOnly; SameSite=Lax"
+    if max_age >= 0
+        c = c + "; Max-Age=" + int_to_str(max_age)
+    self.cookies.push(c)
+    1
+
+method Response.clear_cookie(&mut self, name: &String) -> Int ! alloc
+    self.cookies.push(name.clone() + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+    1
+
+static Response.status_text(code: Int) -> String
+    match code
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        413 => "Payload Too Large"
+        422 => "Unprocessable Entity"
+        500 => "Internal Server Error"
+        _ => "OK"
+
+# Serializa a HTTP/1.1 (Connection: close).
+method Response.wire(&self, head_only: Int) -> String ! alloc
+    out = "HTTP/1.1 " + int_to_str(self.status) + " " + Response.status_text(self.status) + "\r\n"
+    ks = self.headers.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        out = out + k + ": " + self.headers.get(k) + "\r\n"
+        i = i + 1
+    c = self.cookies.len()
+    j = 0
+    while j < c
+        out = out + "Set-Cookie: " + self.cookies.get(j) + "\r\n"
+        j = j + 1
+    out = out + "Content-Length: " + int_to_str(str_len(&self.body)) + "\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+    if head_only != 0
+        return out
+    out + self.body.clone()

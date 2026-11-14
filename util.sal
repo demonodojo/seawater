@@ -1,0 +1,281 @@
+# seawater/util.sal — utilidades comunes: `Kv` (mapa de cadenas), URL, HTML, hex.
+#
+# `Kv` es un mapa `String -> String` (parámetros, cabeceras, cookies, sesión, flash, atributos).
+# Envuelve un `Dict[String, String]` de sal: el `Kv` es dueño de sus datos y se pasa por préstamo.
+# `keys()` devuelve las claves ordenadas, de modo que recorrerlo es determinista:
+#   ks = kv.keys()  ;  i < ks.len()  ;  k = ks.get(i)  ;  kv.get(k)
+#
+# El preludio de sal no se inyecta, así que `Option` (que devuelve `Dict.get`) se define aquí.
+# Si tu aplicación importa este módulo no debe definir otro `Option`.
+
+import "io/io.sal"
+import "salkit/strbuf.sal"
+import "salkit/int.sal"
+
+enum Option[T]
+    None
+    Some(T)
+
+struct Kv
+    d: Dict[String, String]
+
+init Kv() ! alloc
+    Kv(Dict.new[String, String]())
+
+method Kv.len(&self) -> Int
+    self.d.len()
+
+method Kv.has(&self, key: &String) -> Int
+    if self.d.has(key)
+        1
+    else
+        0
+
+# Valor o "" si no existe.
+method Kv.get(&self, key: &String) -> String ! alloc
+    match self.d.get(key)
+        Some(v) => v
+        None => ""
+
+method Kv.get_or(&self, key: &String, dflt: &String) -> String ! alloc
+    match self.d.get(key)
+        Some(v) => v
+        None => dflt.clone()
+
+method Kv.get_int(&self, key: &String) -> Int
+    match self.d.get(key)
+        Some(v) => sk_parse_int(&v)
+        None => 0
+
+# Asigna (reemplaza si existía). Devuelve 1.
+method Kv.set(&mut self, key: &String, val: String) -> Int ! alloc
+    self.d.put(key, val)
+    1
+
+# Borra la clave. 1 si existía.
+method Kv.remove(&mut self, key: &String) -> Int ! alloc
+    if self.d.remove(key)
+        1
+    else
+        0
+
+# Claves en orden alfabético.
+method Kv.keys(&self) -> List[String] ! alloc
+    ks = self.d.keys()
+    x = sk_sl_sort(&mut ks)
+    ks
+
+# Copia las entradas de `other` (las de esta clave se reemplazan).
+method Kv.merge(&mut self, other: &Kv) -> Int ! alloc
+    ks = other.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        x = self.set(k, other.get(k))
+        i = i + 1
+    n
+
+method Kv.clear(&mut self) -> Int ! alloc
+    ks = self.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        x = self.remove(ks.get(i))
+        i = i + 1
+    n
+
+# ---------------------------------------------------------------- URL
+
+fn sw_hexv(c: Int) -> Int
+    if c >= 48
+        if c <= 57
+            return c - 48
+    if c >= 97
+        if c <= 102
+            return c - 87
+    if c >= 65
+        if c <= 70
+            return c - 55
+    0 - 1
+
+fn sw_hexc(v: Int) -> Int
+    if v < 10
+        return 48 + v
+    87 + v
+
+fn sw_hexu(v: Int) -> Int
+    if v < 10
+        return 48 + v
+    55 + v
+
+# Decodifica %XX y '+' (form-urlencoded) a texto.
+fn url_decode(s: &String) -> String ! alloc
+    n = str_len(s)
+    out = bytes_new(n + 1)
+    i = 0
+    o = 0
+    while i < n
+        c = str_char(s, i)
+        if c == 43
+            x = bytes_set_u8(out, o, 32)
+            o = o + 1
+            i = i + 1
+        elsif c == 37
+            h = 0 - 1
+            l = 0 - 1
+            if i + 2 < n
+                h = sw_hexv(str_char(s, i + 1))
+                l = sw_hexv(str_char(s, i + 2))
+            if h >= 0
+                if l >= 0
+                    x = bytes_set_u8(out, o, h * 16 + l)
+                    o = o + 1
+                    i = i + 3
+                else
+                    x = bytes_set_u8(out, o, 37)
+                    o = o + 1
+                    i = i + 1
+            else
+                x = bytes_set_u8(out, o, 37)
+                o = o + 1
+                i = i + 1
+        else
+            x = bytes_set_u8(out, o, c)
+            o = o + 1
+            i = i + 1
+    bytes_to_str(bytes_view(out, 0, o))
+
+fn sw_unreserved(c: Int) -> Int
+    if c >= 48
+        if c <= 57
+            return 1
+    if c >= 65
+        if c <= 90
+            return 1
+    if c >= 97
+        if c <= 122
+            return 1
+    if c == 45
+        return 1
+    if c == 46
+        return 1
+    if c == 95
+        return 1
+    if c == 126
+        return 1
+    0
+
+# Codifica para query string / form (espacio -> '+').
+fn url_encode(s: &String) -> String ! alloc
+    n = str_len(s)
+    out = bytes_new(n * 3 + 1)
+    i = 0
+    o = 0
+    while i < n
+        c = str_char(s, i)
+        if sw_unreserved(c) != 0
+            x = bytes_set_u8(out, o, c)
+            o = o + 1
+        elsif c == 32
+            x = bytes_set_u8(out, o, 43)
+            o = o + 1
+        else
+            x = bytes_set_u8(out, o, 37)
+            x = bytes_set_u8(out, o + 1, sw_hexu(c / 16))
+            x = bytes_set_u8(out, o + 2, sw_hexu(c % 16))
+            o = o + 3
+        i = i + 1
+    bytes_to_str(bytes_view(out, 0, o))
+
+# "a=1&b=x%20y" -> kv. Las claves repetidas conservan la última.
+fn parse_query(q: &String) -> Kv ! alloc
+    kv = Kv.new()
+    if str_len(q) == 0
+        return kv
+    parts = sk_split_char(q, 38)
+    n = parts.len()
+    i = 0
+    while i < n
+        p = parts.get(i)
+        e = sk_index_of(p, &"=")
+        if e >= 0
+            k = url_decode(&str_slice(p, 0, e))
+            v = url_decode(&str_slice(p, e + 1, str_len(p)))
+            x = kv.set(&k, v)
+        elsif str_len(p) > 0
+            k = url_decode(p)
+            x = kv.set(&k, "")
+        i = i + 1
+    kv
+
+# ---------------------------------------------------------------- HTML
+
+fn html_escape(s: &String) -> String ! alloc
+    n = str_len(s)
+    out = ""
+    start = 0
+    i = 0
+    while i < n
+        c = str_char(s, i)
+        rep = ""
+        if c == 38
+            rep = "&amp;"
+        elsif c == 60
+            rep = "&lt;"
+        elsif c == 62
+            rep = "&gt;"
+        elsif c == 34
+            rep = "&quot;"
+        elsif c == 39
+            rep = "&#39;"
+        if str_len(rep) > 0
+            out = out + str_slice(s, start, i) + rep
+            start = i + 1
+        i = i + 1
+    out + str_slice(s, start, n)
+
+# ---------------------------------------------------------------- varios
+
+fn bytes_hex(b: &Bytes, n: Int) -> String ! alloc
+    out = bytes_new(n * 2 + 1)
+    i = 0
+    while i < n
+        v = bytes_get_u8(b, i)
+        x = bytes_set_u8(out, i * 2, sw_hexc(v / 16))
+        x = bytes_set_u8(out, i * 2 + 1, sw_hexc(v % 16))
+        i = i + 1
+    bytes_to_str(bytes_view(out, 0, n * 2))
+
+fn str_to_bytes(s: &String) -> Bytes ! alloc
+    b = bytes_new(str_len(s) + 1)
+    x = str_bytes_copy(b, 0, s)
+    b
+
+# Comparación en tiempo constante.
+fn sw_secure_eq(a: &String, b: &String) -> Int
+    if str_len(a) != str_len(b)
+        return 0
+    acc = 0
+    i = 0
+    n = str_len(a)
+    while i < n
+        acc = acc | (str_char(a, i) ^ str_char(b, i))
+        i = i + 1
+    if acc == 0
+        1
+    else
+        0
+
+# "hello_world" -> "Hello world" con humanize.
+fn str_capitalize(s: &String) -> String ! alloc
+    if str_len(s) == 0
+        return ""
+    c = str_char(s, 0)
+    if c >= 97
+        if c <= 122
+            return char_to_str(c - 32) + str_slice(s, 1, str_len(s))
+    s.clone()
+
+fn sw_to_str(n: Int) -> String ! alloc
+    int_to_str(n)

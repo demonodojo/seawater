@@ -1,0 +1,32 @@
+import "../../view.sal"
+import "support/assert.sal"
+
+fn tp(s: &String) -> String ! alloc
+    sk_replace_all(&sk_replace_all(s, &"~", &char_to_str(123)), &"^", &char_to_str(125))
+
+fn r(tpl: &String, ctx: &String) -> String ! io, alloc
+    view_render_string(&tp(tpl), ctx, "", &"tests/sal/views")
+
+fn main() -> Int ! io, alloc
+    f = 0
+    ctx = "{\"title\":\"A <b> & c\",\"n\":3,\"ok\":true,\"no\":false,\"empty\":\"\",\"posts\":[{\"t\":\"one\"},{\"t\":\"two\"}],\"user\":{\"name\":\"ana\",\"tags\":[\"x\",\"y\"]}}"
+    f = f + ck_str(r(&"hola ~~ title ^^!", &ctx), "hola A &lt;b&gt; &amp; c!", 1)
+    f = f + ck_str(r(&"~~~ title ^^^", &ctx), "A <b> & c", 2)
+    f = f + ck_str(r(&"~~ user.name | upcase ^^-~~ user.name | capitalize ^^", &ctx), "ANA-Ana", 3)
+    f = f + ck_str(r(&"~% if ok %^si~% else %^no~% end %^", &ctx), "si", 4)
+    f = f + ck_str(r(&"~% if no %^si~% else %^no~% end %^", &ctx), "no", 5)
+    f = f + ck_str(r(&"~% if empty %^si~% elsif ok %^elsif~% else %^no~% end %^", &ctx), "elsif", 6)
+    f = f + ck_str(r(&"~% unless missing %^u~% end %^", &ctx), "u", 7)
+    f = f + ck_str(r(&"~% each posts as p %^[~~ @index1 ^^:~~ p.t ^^]~% end %^", &ctx), "[1:one][2:two]", 8)
+    f = f + ck_str(r(&"~% each user.tags as t %^~~ t ^^,~% end %^", &ctx), "x,y,", 9)
+    f = f + ck_str(r(&"~% each posts as p %^~% each user.tags as t %^~~ p.t ^^~~ t ^^ ~% end %^~% end %^", &ctx), "onex oney twox twoy ", 10)
+    f = f + ck_str(r(&"~% if user.name == \"ana\" %^A~% end %^~% if user.name != \"ana\" %^B~% end %^", &ctx), "A", 11)
+    f = f + ck_str(r(&"~~ n ^^|~~ missing ^^|~~ missing | default:\"dflt\" ^^", &ctx), "3||dflt", 12)
+    f = f + ck_str(r(&"~# nada #^x", &ctx), "x", 13)
+    f = f + ck_str(r(&"~~ title | truncate:5 ^^", &ctx), "A ...", 14)
+    f = f + ck_str(r(&"~% each posts as p %^~% if @index %^, ~% end %^~~ p.t ^^~% end %^", &ctx), "one, two", 15)
+    f = f + ck_str(r(&"a ~ b ^ c ~x^ ~~", &ctx), tp(&"a ~ b ^ c ~x^ ~~"), 16)
+    f = f + ck_str(r(&"~% render \"shared/note\" %^", &ctx), "NOTE:A &lt;b&gt; &amp; c", 17)
+    f = f + ck_str(view_render_string(&tp(&"<main>~~~ yield ^^^</main>"), &ctx, "BODY", &"x"), "<main>BODY</main>", 18)
+    f = f + ck_str(r(&"~~ user | length ^^", &ctx), "31", 19)
+    f

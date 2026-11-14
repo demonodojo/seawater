@@ -1,0 +1,540 @@
+# seawater/record.sal — ORM dinámico al estilo ActiveRecord: `Query` (constructor de consultas) y `Record`.
+#
+#   Query.from("posts").where("published", "true").order("id DESC").limit(10).all(&mut db)    # JSON '[...]'
+#   Query.from("posts").where_op("views", ">", "100").count(&mut db)
+#   Query.from("posts").with_many("comments", "post_id", "comments").all(&mut db)             # sin N+1
+#
+#   p = Record.build("posts", attrs)          # attrs: kv (p. ej. c.permit(...))
+#   x = p.validates("title:presence,length=3..80;price:numeric;slug:unique")
+#   if p.save(&mut db) == 0 ...               # p.errors() (kv) o db_last_error(&db)
+#   p = Record.find(&mut db, "posts", 7)      # p.persisted() == 0 si no existe
+#   x = p.set("title", "Nuevo")  p.changed()  p.save(&mut db)   # UPDATE solo de lo cambiado (+ updated_at)
+#   p.has_many(&mut db, "comments", "post_id")     p.belongs_to(&mut db, "users", "user_id")
+#   p.destroy(&mut db)                             p.to_json()
+#
+# Sin esquema declarado: las columnas y tipos salen de information_schema (db_schema). Un valor vacío en una
+# columna que no es de texto se guarda como NULL. Los nombres se validan; los valores van como parámetros $n.
+# sal no tiene herencia ni funciones como valores: no hay callbacks automáticos; llama a tus hooks antes de save.
+
+import "util.sal"
+import "model.sal"
+import "salkit/json.sal"
+import "salkit/strbuf.sal"
+import "salkit/int.sal"
+import "pgsal/pg.sal"
+
+fn sw_and(a: &String, b: &String) -> String ! alloc
+    if str_len(a) == 0
+        return b.clone()
+    a + " AND " + b
+
+fn sw_op_ok(op: &String) -> String ! alloc
+    o = sk_lower(&sk_trim(op))
+    if str_eq(&o, &"=") != 0
+        return "="
+    if str_eq(&o, &"!=") != 0
+        return "<>"
+    if str_eq(&o, &"<>") != 0
+        return "<>"
+    if str_eq(&o, &"<") != 0
+        return "<"
+    if str_eq(&o, &">") != 0
+        return ">"
+    if str_eq(&o, &"<=") != 0
+        return "<="
+    if str_eq(&o, &">=") != 0
+        return ">="
+    if str_eq(&o, &"like") != 0
+        return "LIKE"
+    if str_eq(&o, &"ilike") != 0
+        return "ILIKE"
+    "="
+
+# ================================================================ Query
+
+# Inmutable por valor: cada método devuelve una Query nueva (los parámetros se copian).
+struct Query
+    table: String
+    conds: String
+    params: List[String]
+    ord: String
+    lim: Int
+    off: Int
+    extras: String
+
+static Query.from(table: &String) -> Query ! alloc
+    Query(table.clone(), "", List.new[String](), "", 0, 0, "")
+
+method Query.with_cond(&self, cond: String, ps: List[String]) -> Query ! alloc
+    Query(self.table.clone(), sw_and(&self.conds, &cond), ps, self.ord.clone(), self.lim, self.off, self.extras.clone())
+
+method Query.where_op(&self, col: &String, op: &String, val: &String) -> Query ! alloc
+    ps = self.params.clone()
+    ps.push(val.clone())
+    self.with_cond(sw_ident(col) + " " + sw_op_ok(op) + " $" + int_to_str(ps.len()), ps)
+
+method Query.where(&self, col: &String, val: &String) -> Query ! alloc
+    self.where_op(col, &"=", val)
+
+method Query.where_null(&self, col: &String) -> Query ! alloc
+    self.with_cond(sw_ident(col) + " IS NULL", self.params.clone())
+
+method Query.where_not_null(&self, col: &String) -> Query ! alloc
+    self.with_cond(sw_ident(col) + " IS NOT NULL", self.params.clone())
+
+# col IN (a,b,c) con la lista separada por comas.
+method Query.where_in(&self, col: &String, csv: &String) -> Query ! alloc
+    ps = self.params.clone()
+    vals = sk_split_char(csv, 44)
+    holders = ""
+    n = vals.len()
+    i = 0
+    while i < n
+        ps.push(sk_trim(vals.get(i)))
+        if i > 0
+            holders = holders + ","
+        holders = holders + "$" + int_to_str(ps.len())
+        i = i + 1
+    self.with_cond(sw_ident(col) + " IN (" + holders + ")", ps)
+
+# Fragmento SQL propio con un parámetro opcional (usa $1 dentro del fragmento): where_raw("lower(title) = lower($1)", v).
+method Query.where_raw(&self, frag: &String, val: &String) -> Query ! alloc
+    ps = self.params.clone()
+    ps.push(val.clone())
+    k = int_to_str(ps.len())
+    self.with_cond("(" + sk_replace_all(frag, &"$1", &("$" + k)) + ")", ps)
+
+method Query.order(&self, spec: &String) -> Query ! alloc
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), sw_order_clause(spec), self.lim, self.off, self.extras.clone())
+
+method Query.limit(&self, n: Int) -> Query ! alloc
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.ord.clone(), n, self.off, self.extras.clone())
+
+method Query.offset(&self, n: Int) -> Query ! alloc
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.ord.clone(), self.lim, n, self.extras.clone())
+
+# Página 1..n de `per` filas.
+method Query.page(&self, n: Int, per: Int) -> Query ! alloc
+    p = n
+    if p < 1
+        p = 1
+    self.limit(per).offset((p - 1) * per)
+
+method Query.add_extra(&self, expr: &String) -> Query ! alloc
+    e = self.extras.clone()
+    if str_len(&e) > 0
+        e = e + ", "
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.ord.clone(), self.lim, self.off, e + expr)
+
+# Carga las filas hijas de cada fila como array JSON bajo `key` (una sola consulta).
+method Query.with_many(&self, child: &String, fk: &String, key: &String) -> Query ! alloc
+    self.add_extra(&("coalesce((SELECT jsonb_agg(c) FROM " + sw_ident(child) + " c WHERE c." + sw_ident(fk) + " = t.id), '[]'::jsonb) AS " + sw_ident(key)))
+
+# Carga el padre de cada fila como objeto JSON bajo `key`.
+method Query.with_one(&self, parent: &String, fk: &String, key: &String) -> Query ! alloc
+    self.add_extra(&("(SELECT to_jsonb(p) FROM " + sw_ident(parent) + " p WHERE p.id = t." + sw_ident(fk) + ") AS " + sw_ident(key)))
+
+method Query.where_sql(&self) -> String ! alloc
+    if str_len(&self.conds) == 0
+        return ""
+    " WHERE " + self.conds
+
+method Query.to_sql(&self) -> String ! alloc
+    sel = "t.*"
+    if str_len(&self.extras) > 0
+        sel = sel + ", " + self.extras
+    sql = "SELECT " + sel + " FROM " + sw_ident(&self.table) + " t" + self.where_sql() + self.ord
+    if self.lim > 0
+        sql = sql + " LIMIT " + int_to_str(self.lim)
+    if self.off > 0
+        sql = sql + " OFFSET " + int_to_str(self.off)
+    sql
+
+# '[ {...}, ... ]'
+method Query.all(&self, db: &mut Db) -> String ! io, alloc
+    db_json_all_p(db, &self.to_sql(), &self.params)
+
+# Primera fila como '{...}' o "".
+method Query.first(&self, db: &mut Db) -> String ! io, alloc
+    q = self.limit(1)
+    db_json_one_p(db, &q.to_sql(), &q.params)
+
+method Query.count(&self, db: &mut Db) -> Int ! io, alloc
+    sk_parse_int(&db_scalar_p(db, &("SELECT count(*) FROM " + sw_ident(&self.table) + " t" + self.where_sql()), &self.params))
+
+method Query.exists(&self, db: &mut Db) -> Int ! io, alloc
+    if self.count(db) > 0
+        1
+    else
+        0
+
+# Valores de una columna como array JSON.
+method Query.pluck(&self, db: &mut Db, col: &String) -> String ! io, alloc
+    s = db_scalar_p(db, &("SELECT coalesce(jsonb_agg(x." + sw_ident(col) + "), '[]'::jsonb)::text FROM (" + self.to_sql() + ") x"), &self.params)
+    if str_len(&s) == 0
+        return "[]"
+    s
+
+# Filas borradas.
+method Query.delete_all(&self, db: &mut Db) -> Int ! io, alloc
+    r = db_query_p(db, &("DELETE FROM " + sw_ident(&self.table) + self.where_sql()), &self.params)
+    if pg_ok(&r) == 0
+        return 0
+    pg_affected(&r)
+
+# UPDATE de las filas que casan; attrs: kv columna -> valor. Filas modificadas.
+method Query.update_all(&self, db: &mut Db, attrs: &Kv) -> Int ! io, alloc
+    ps = self.params.clone()
+    sets = ""
+    ks = attrs.keys()
+    n = ks.len()
+    i = 0
+    k = 0
+    while i < n
+        key = ks.get(i)
+        if sw_ident_ok(key) != 0
+            ps.push(attrs.get(key))
+            if k > 0
+                sets = sets + ", "
+            sets = sets + sw_ident(key) + " = $" + int_to_str(ps.len())
+            k = k + 1
+        i = i + 1
+    if k == 0
+        return 0
+    r = db_query_p(db, &("UPDATE " + sw_ident(&self.table) + " SET " + sets + self.where_sql()), &ps)
+    if pg_ok(&r) == 0
+        return 0
+    pg_affected(&r)
+
+# ================================================================ Record
+
+# Un registro de una tabla. `attrs` son los valores actuales, `orig` los cargados de la base (para saber
+# qué cambió). `errs` se rellena al validar. `raw_json` es la fila original y `rules` las reglas.
+struct Record
+    table: String
+    attrs: Kv
+    orig: Kv
+    errs: Kv
+    raw_json: String
+    rules: String
+
+init Record(table: &String) ! alloc
+    Record(table.clone(), Kv.new(), Kv.new(), Kv.new(), "", "")
+
+static Record.build(table: &String, attrs: &Kv) -> Record ! alloc
+    r = Record.new(table)
+    x = r.assign(attrs)
+    r
+
+static Record.from_row(table: &String, row: &String) -> Record ! alloc
+    r = Record.new(table)
+    x = r.load_row(row)
+    r
+
+# Busca por id; si no existe, un Record sin persistir (persisted() == 0).
+static Record.find(db: &mut Db, table: &String, id: Int) -> Record ! io, alloc
+    row = Query.from(table).where(&"id", &int_to_str(id)).first(db)
+    if str_len(&row) == 0
+        return Record.new(table)
+    Record.from_row(table, &row)
+
+static Record.find_by(db: &mut Db, table: &String, col: &String, val: &String) -> Record ! io, alloc
+    row = Query.from(table).where(col, val).first(db)
+    if str_len(&row) == 0
+        return Record.new(table)
+    Record.from_row(table, &row)
+
+method Record.get(&self, col: &String) -> String ! alloc
+    self.attrs.get(col)
+
+method Record.get_int(&self, col: &String) -> Int
+    self.attrs.get_int(col)
+
+method Record.set(&mut self, col: &String, val: String) -> Int ! alloc
+    self.attrs.set(col, val)
+
+method Record.assign(&mut self, attrs: &Kv) -> Int ! alloc
+    self.attrs.merge(attrs)
+
+method Record.id(&self) -> Int
+    self.attrs.get_int(&"id")
+
+method Record.persisted(&self) -> Int
+    if self.attrs.get_int(&"id") > 0
+        1
+    else
+        0
+
+# Mensajes de la última validación (campo -> mensaje). Vacío si es válido.
+method Record.errors(&self) -> Kv ! alloc
+    self.errs.clone()
+
+# Reglas: "campo:regla,regla;campo:regla" con presence, length=a..b, numeric, inclusion=a|b|c, unique.
+method Record.validates(&mut self, rules: &String) -> Int ! alloc
+    self.rules = rules.clone()
+    0
+
+method Record.raw_json(&self) -> String ! alloc
+    self.raw_json.clone()
+
+# Nombres de columnas (sin id) cuyo valor difiere del cargado.
+method Record.changed(&self) -> List[String] ! alloc
+    out = List.new[String]()
+    ks = self.attrs.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        if str_eq(k, &"id") == 0
+            if self.orig.has(k) == 0
+                out.push(k.clone())
+            elsif str_eq(&self.attrs.get(k), &self.orig.get(k)) == 0
+                out.push(k.clone())
+        i = i + 1
+    out
+
+# Texto de un nodo JSON escalar (objetos/arrays se serializan).
+fn rec_node_text(d: &JsonDoc, n: Int) -> String ! alloc
+    k = json_kind(d, n)
+    if k == 3
+        return json_str(d, n).clone()
+    if k == 4
+        return json_str(d, n).clone()
+    if k == 2
+        return "true"
+    if k == 1
+        return "false"
+    if k == 0
+        return ""
+    json_dump(d, n)
+
+# Sustituye los valores por los de una fila JSON '{...}' (la deja "limpia": sin cambios pendientes).
+method Record.load_row(&mut self, row: &String) -> Int ! alloc
+    d = json_parse(row)
+    if json_ok(&d) == 0
+        return 0
+    root = json_root(&d)
+    if json_is_object(&d, root) == 0
+        return 0
+    c = json_first(&d, root)
+    while c >= 0
+        k = json_key(&d, c).clone()
+        v = rec_node_text(&d, c)
+        x = self.attrs.set(&k, v.clone())
+        y = self.orig.set(&k, v)
+        c = json_next(&d, c)
+    self.raw_json = row.clone()
+    0
+
+method Record.reload(&mut self, db: &mut Db) -> Int ! io, alloc
+    row = Query.from(&self.table).where(&"id", &self.get(&"id")).first(db)
+    if str_len(&row) == 0
+        return 0
+    self.load_row(&row)
+
+# ---------------------------------------------------------------- validación
+
+fn rec_parse_range(spec: &String) -> List[Int] ! alloc
+    # "3..80" -> [3, 80]
+    out = List.new[Int]()
+    p = sk_index_of(spec, &"..")
+    if p < 0
+        out.push(0)
+        out.push(1000000)
+        return out
+    lo = str_slice(spec, 0, p)
+    hi = str_slice(spec, p + 2, str_len(spec))
+    a = 0
+    b = 1000000
+    if str_len(&lo) > 0
+        a = sk_parse_int(&lo)
+    if str_len(&hi) > 0
+        b = sk_parse_int(&hi)
+    out.push(a)
+    out.push(b)
+    out
+
+method Record.run_rules(&mut self, db: &mut Db, use_db: Int) -> Int ! io, alloc
+    x0 = self.errs.clear()
+    rules = self.rules.clone()
+    segs = sk_split_char(&rules, 59)
+    ns = segs.len()
+    i = 0
+    while i < ns
+        seg = sk_trim(segs.get(i))
+        c = sk_index_of(&seg, &":")
+        if c > 0
+            field = sk_trim(&str_slice(&seg, 0, c))
+            rs = sk_split_char(&str_slice(&seg, c + 1, str_len(&seg)), 44)
+            nr = rs.len()
+            j = 0
+            while j < nr
+                r = sk_trim(rs.get(j))
+                eq = sk_index_of(&r, &"=")
+                name = r.clone()
+                arg = ""
+                if eq > 0
+                    name = str_slice(&r, 0, eq)
+                    arg = str_slice(&r, eq + 1, str_len(&r))
+                if str_eq(&name, &"presence") != 0
+                    x = validate_presence(&mut self.errs, &self.attrs, &field)
+                elsif str_eq(&name, &"length") != 0
+                    rg = rec_parse_range(&arg)
+                    x = validate_length(&mut self.errs, &self.attrs, &field, rg.get(0), rg.get(1))
+                elsif str_eq(&name, &"numeric") != 0
+                    if str_len(&self.get(&field)) > 0
+                        x = validate_numeric(&mut self.errs, &self.attrs, &field)
+                elsif str_eq(&name, &"inclusion") != 0
+                    x = validate_inclusion(&mut self.errs, &self.attrs, &field, &sk_replace_all(&arg, &"|", &","))
+                elsif str_eq(&name, &"unique") != 0
+                    if use_db != 0
+                        v = self.get(&field)
+                        if str_len(&v) > 0
+                            q = Query.from(&self.table).where(&field, &v)
+                            if self.persisted() != 0
+                                q = q.where_op(&"id", &"!=", &self.get(&"id"))
+                            if q.exists(db) != 0
+                                x = self.errs.set(&field, "ya existe")
+                j = j + 1
+        i = i + 1
+    self.errs.len()
+
+# Valida sin base de datos (ignora `unique`). 1 = válido.
+method Record.valid(&mut self) -> Int ! io, alloc
+    db = Db.new()
+    if self.run_rules(&mut db, 0) == 0
+        1
+    else
+        0
+
+method Record.valid_db(&mut self, db: &mut Db) -> Int ! io, alloc
+    if self.run_rules(db, 1) == 0
+        1
+    else
+        0
+
+# ---------------------------------------------------------------- persistencia
+
+fn rec_is_text(t: &String) -> Int
+    if str_eq(t, &"text") != 0
+        return 1
+    if str_eq(t, &"character varying") != 0
+        return 1
+    if str_eq(t, &"character") != 0
+        return 1
+    0
+
+# Valor para el parámetro: "" -> NULL si la columna no es de texto.
+fn rec_param(schema: &Kv, col: &String, val: &String) -> String ! alloc
+    if str_len(val) == 0
+        if rec_is_text(&schema.get(col)) == 0
+            return pg_null()
+    val.clone()
+
+# INSERT o UPDATE (solo lo cambiado, más updated_at si existe). 1 = guardado; 0 = inválido o error
+# (errors() o db_last_error(db)).
+method Record.save(&mut self, db: &mut Db) -> Int ! io, alloc
+    if self.valid_db(db) == 0
+        return 0
+    schema = db_schema(db, &self.table)
+    if schema.len() == 0
+        x = db_set_error(db, "tabla desconocida: " + self.table)
+        return 0
+    ps = List.new[String]()
+    sql = ""
+    if self.persisted() != 0
+        dirty = self.changed()
+        sets = ""
+        n = dirty.len()
+        k = 0
+        i = 0
+        while i < n
+            col = dirty.get(i)
+            if schema.has(col) != 0
+                if str_eq(col, &"created_at") == 0
+                    ps.push(rec_param(&schema, col, &self.get(col)))
+                    if k > 0
+                        sets = sets + ", "
+                    sets = sets + sw_ident(col) + " = $" + int_to_str(ps.len())
+                    k = k + 1
+            i = i + 1
+        if k == 0
+            return 1
+        if schema.has(&"updated_at") != 0
+            sets = sets + ", \"updated_at\" = now()"
+        ps.push(self.get(&"id"))
+        sql = "WITH w AS (UPDATE " + sw_ident(&self.table) + " SET " + sets + " WHERE id = $" + int_to_str(ps.len()) + " RETURNING *) SELECT to_jsonb(w)::text FROM w"
+    else
+        cols = ""
+        vals = ""
+        ks2 = self.attrs.keys()
+        n2 = ks2.len()
+        k2 = 0
+        j = 0
+        while j < n2
+            col2 = ks2.get(j)
+            if schema.has(col2) != 0
+                if str_eq(col2, &"id") == 0
+                    ps.push(rec_param(&schema, col2, &self.attrs.get(col2)))
+                    if k2 > 0
+                        cols = cols + ", "
+                        vals = vals + ", "
+                    cols = cols + sw_ident(col2)
+                    vals = vals + "$" + int_to_str(ps.len())
+                    k2 = k2 + 1
+            j = j + 1
+        ins = ""
+        if k2 == 0
+            ins = "INSERT INTO " + sw_ident(&self.table) + " DEFAULT VALUES RETURNING *"
+        else
+            ins = "INSERT INTO " + sw_ident(&self.table) + " (" + cols + ") VALUES (" + vals + ") RETURNING *"
+        sql = "WITH w AS (" + ins + ") SELECT to_jsonb(w)::text FROM w"
+    r = db_query_p(db, &sql, &ps)
+    if pg_ok(&r) == 0
+        return 0
+    if pg_rows(&r) == 0
+        x3 = db_set_error(db, "no se encontró el registro")
+        return 0
+    x4 = self.load_row(&pg_get(&r, 0, 0))
+    1
+
+method Record.destroy(&mut self, db: &mut Db) -> Int ! io, alloc
+    if self.persisted() == 0
+        return 0
+    Query.from(&self.table).where(&"id", &self.get(&"id")).delete_all(db)
+
+# ---------------------------------------------------------------- asociaciones
+
+# Hijos: filas de `child` con fk = id de este registro (array JSON).
+method Record.has_many(&self, db: &mut Db, child: &String, fk: &String) -> String ! io, alloc
+    Query.from(child).where(fk, &self.get(&"id")).all(db)
+
+method Record.has_one(&self, db: &mut Db, child: &String, fk: &String) -> Record ! io, alloc
+    Record.find_by(db, child, fk, &self.get(&"id"))
+
+# Padre: la fila de `parent` cuyo id es el valor de la clave ajena de este registro.
+method Record.belongs_to(&self, db: &mut Db, parent: &String, fk: &String) -> Record ! io, alloc
+    pid = self.get_int(fk)
+    if pid <= 0
+        return Record.new(parent)
+    Record.find(db, parent, pid)
+
+# ---------------------------------------------------------------- serialización
+
+fn rec_kv_json(kv: &Kv) -> String ! alloc
+    parts = List.new[String]()
+    ks = kv.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        parts.push(jb_kv(k, &json_quote(&kv.get(k))))
+        i = i + 1
+    jb_obj(&jb_join(&parts))
+
+# Tal como vino de la base si no hay cambios (conserva los tipos); si no, desde los atributos (todo texto).
+method Record.to_json(&self) -> String ! alloc
+    if self.persisted() != 0
+        if self.changed().len() == 0
+            return self.raw_json.clone()
+    rec_kv_json(&self.attrs)
