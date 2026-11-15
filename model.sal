@@ -20,6 +20,7 @@ import "io/env.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
 import "pgsal/pg.sal"
+import "salkit/json.sal"
 
 # Conexión viva, último error, nº de conexiones y caché de esquema (lista plana: tabla, "col:tipo,...").
 struct Db
@@ -400,6 +401,85 @@ fn validate_inclusion(errors: &mut Kv, attrs: &Kv, field: &String, allowed: &Str
         return errors.set(field, "no es una opción válida")
     0
 
+# "3..80" -> [3, 80] (extremos ausentes: 0 y 1000000).
+fn sw_parse_range(spec: &String) -> List[Int] ! alloc
+    out = List.new[Int]()
+    p = sk_index_of(spec, &"..")
+    if p < 0
+        out.push(0)
+        out.push(1000000)
+        return out
+    lo = str_slice(spec, 0, p)
+    hi = str_slice(spec, p + 2, str_len(spec))
+    a = 0
+    b = 1000000
+    if str_len(&lo) > 0
+        a = sk_parse_int(&lo)
+    if str_len(&hi) > 0
+        b = sk_parse_int(&hi)
+    out.push(a)
+    out.push(b)
+    out
+
+# Aplica las reglas "campo:regla,regla;campo:regla" sobre `attrs` (presence, length=a..b, numeric,
+# inclusion=a|b|c). `unique` necesita la base: se ignora aquí (ver validate_unique). Nº de errores.
+fn validate_rules(errors: &mut Kv, attrs: &Kv, rules: &String) -> Int ! alloc
+    segs = sk_split_char(rules, 59)
+    ns = segs.len()
+    i = 0
+    while i < ns
+        seg = sk_trim(segs.get(i))
+        c = sk_index_of(&seg, &":")
+        if c > 0
+            field = sk_trim(&str_slice(&seg, 0, c))
+            rs = sk_split_char(&str_slice(&seg, c + 1, str_len(&seg)), 44)
+            nr = rs.len()
+            j = 0
+            while j < nr
+                r = sk_trim(rs.get(j))
+                eq = sk_index_of(&r, &"=")
+                name = r.clone()
+                arg = ""
+                if eq > 0
+                    name = str_slice(&r, 0, eq)
+                    arg = str_slice(&r, eq + 1, str_len(&r))
+                if str_eq(&name, &"presence") != 0
+                    x = validate_presence(errors, attrs, &field)
+                elsif str_eq(&name, &"length") != 0
+                    rg = sw_parse_range(&arg)
+                    x = validate_length(errors, attrs, &field, rg.get(0), rg.get(1))
+                elsif str_eq(&name, &"numeric") != 0
+                    if str_len(&attrs.get(&field)) > 0
+                        x = validate_numeric(errors, attrs, &field)
+                elsif str_eq(&name, &"inclusion") != 0
+                    x = validate_inclusion(errors, attrs, &field, &sk_replace_all(&arg, &"|", &","))
+                j = j + 1
+        i = i + 1
+    errors.len()
+
+# Las reglas `unique` de `rules` contra la tabla (excluye la fila `id` si es > 0). Nº de errores.
+fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &String, db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
+    segs = sk_split_char(rules, 59)
+    ns = segs.len()
+    i = 0
+    while i < ns
+        seg = sk_trim(segs.get(i))
+        c = sk_index_of(&seg, &":")
+        if c > 0
+            field = sk_trim(&str_slice(&seg, 0, c))
+            rs = sk_split_char(&str_slice(&seg, c + 1, str_len(&seg)), 44)
+            if sk_sl_contains(&rs, &"unique") != 0
+                v = attrs.get(&field)
+                if str_len(&v) > 0
+                    ps = List.new[String]()
+                    ps.push(v)
+                    ps.push(int_to_str(id))
+                    sql = "SELECT 1 FROM " + sw_ident(table) + " WHERE " + sw_ident(&field) + " = $1 AND id <> $2 LIMIT 1"
+                    if str_len(&db_scalar_p(db, &sql, &ps)) > 0
+                        x = errors.set(&field, "ya existe")
+        i = i + 1
+    errors.len()
+
 # El primer mensaje por campo, no vacío => hay errores.
 fn errors_any(errors: &Kv) -> Int
     if errors.len() > 0
@@ -458,3 +538,166 @@ fn db_commit(db: &mut Db) -> String ! io, alloc
 
 fn db_rollback_tx(db: &mut Db) -> String ! io, alloc
     db_exec(db, &"ROLLBACK")
+
+# ---------------------------------------------------------------- filas JSON
+
+# Texto de un nodo JSON escalar (objetos/arrays se serializan). Con `bool_int`, true/false -> "1"/"0".
+fn json_node_text(d: &JsonDoc, n: Int, bool_int: Int) -> String ! alloc
+    k = json_kind(d, n)
+    if k == 3
+        return json_str(d, n).clone()
+    if k == 4
+        return json_str(d, n).clone()
+    if k == 2
+        if bool_int != 0
+            return "1"
+        return "true"
+    if k == 1
+        if bool_int != 0
+            return "0"
+        return "false"
+    if k == 0
+        return ""
+    json_dump(d, n)
+
+# Fila JSON '{...}' -> kv columna -> texto (booleanos como "1"/"0"). Vacío si no es un objeto.
+fn row_to_kv(row: &String) -> Kv ! alloc
+    out = Kv.new()
+    d = json_parse(row)
+    if json_ok(&d) == 0
+        return out
+    root = json_root(&d)
+    if json_is_object(&d, root) == 0
+        return out
+    c = json_first(&d, root)
+    while c >= 0
+        k = json_key(&d, c).clone()
+        x = out.set(&k, json_node_text(&d, c, 1))
+        c = json_next(&d, c)
+    out
+
+# '{"id":7,...}' desde `attrs`: las columnas de `numeric` (lista con comas) van sin comillas
+# (null si el valor no es un número); el resto, como cadenas.
+fn model_json(id: Int, attrs: &Kv, numeric: &String) -> String ! alloc
+    nums = sk_split_char(numeric, 44)
+    parts = List.new[String]()
+    parts.push(jb_kv(&"id", &int_to_str(id)))
+    ks = attrs.keys()
+    n = ks.len()
+    i = 0
+    while i < n
+        k = ks.get(i)
+        v = attrs.get(k)
+        if sk_sl_contains(&nums, k) != 0
+            if sw_is_number(&v) != 0
+                parts.push(jb_kv(k, &v))
+            else
+                parts.push(jb_kv(k, &"null"))
+        else
+            parts.push(jb_kv(k, &json_quote(&v)))
+        i = i + 1
+    jb_obj(&jb_join(&parts))
+
+# ---------------------------------------------------------------- protocolo Model
+
+# Un modelo tipado: un struct con sus columnas como campos que implementa `Model[Él mismo]`.
+#
+#   struct Post impl Model[Post]
+#       id: Int
+#       title: String
+#
+#   init Post(attrs: &Kv) ! alloc                 # desde un kv (incluye "id")
+#       Post(attrs.get_int(&"id"), attrs.get(&"title"))
+#   method Post.table(&self) -> String ! alloc   "posts"
+#   method Post.id(&self) -> Int                  self.id
+#   method Post.attrs(&self) -> Kv ! alloc        # columnas a guardar, sin id
+#   method Post.build(&self, attrs: &Kv) -> Post ! alloc   Post.new(attrs)
+#   method Post.rules(&self) -> String ! alloc    "title:presence,length=3..80"   # opcional
+#
+# Con eso recibe persisted, errors, valid, errors_db, valid_db, from_row, load, list, save, destroy y
+# to_json. Cualquiera se puede redefinir con la misma firma. Los protocolos no tienen `static`: las
+# búsquedas son métodos sobre un valor cualquiera del tipo (`Post.new(&Kv.new()).load(db, 7)`); el
+# modelo suele envolverlas en `static Post.find` / `static Post.all`.
+#
+# Requeridos: table, id, attrs (columnas a guardar, sin id) y build (un valor desde un kv con "id").
+# Provistos:
+#   rules            reglas de validación (formato de validate_rules); "" por defecto
+#   numeric_fields   columnas que to_json escribe como números (lista con comas); "" por defecto
+#   errors / valid   validan `rules` sin base de datos; errors_db / valid_db añaden las reglas `unique`
+#   from_row         un valor desde una fila JSON '{...}'
+#   load(db, id)     la fila con ese id, o un valor sin persistir (persisted() == 0)
+#   list(db, order)  todas las filas como JSON '[...]' ("id DESC", "" = sin orden)
+#   save(db)         INSERT, o UPDATE si persisted(); devuelve el valor guardado (id 0 si falló:
+#                    ver db_last_error). No valida: llama antes a valid() o valid_db(db)
+#   destroy(db)      filas borradas (0 si no estaba guardado)
+#   to_json          '{"id":7,...}' con attrs()
+protocol Model[T]
+    method table(&self) -> String ! alloc
+    method id(&self) -> Int
+    method attrs(&self) -> Kv ! alloc
+    method build(&self, attrs: &Kv) -> T ! alloc
+
+    method rules(&self) -> String ! alloc
+        ""
+
+    method numeric_fields(&self) -> String ! alloc
+        ""
+
+    method persisted(&self) -> Int
+        if self.id() > 0
+            1
+        else
+            0
+
+    method errors(&self) -> Kv ! alloc
+        e = Kv.new()
+        x = validate_rules(&mut e, &self.attrs(), &self.rules())
+        e
+
+    method valid(&self) -> Int ! alloc
+        if self.errors().len() == 0
+            1
+        else
+            0
+
+    method errors_db(&self, db: &mut Db) -> Kv ! io, alloc
+        e = self.errors()
+        x = validate_unique(&mut e, &self.attrs(), &self.rules(), db, &self.table(), self.id())
+        e
+
+    method valid_db(&self, db: &mut Db) -> Int ! io, alloc
+        if self.errors_db(db).len() == 0
+            1
+        else
+            0
+
+    method from_row(&self, row: &String) -> T ! alloc
+        self.build(&row_to_kv(row))
+
+    method load(&self, db: &mut Db, id: Int) -> T ! io, alloc
+        row = model_find(db, &self.table(), id)
+        if str_len(&row) == 0
+            return self.build(&Kv.new())
+        self.from_row(&row)
+
+    method list(&self, db: &mut Db, order: &String) -> String ! io, alloc
+        model_all(db, &self.table(), order)
+
+    method save(&self, db: &mut Db) -> T ! io, alloc
+        a = self.attrs()
+        row = ""
+        if self.id() > 0
+            row = model_update(db, &self.table(), self.id(), &a)
+        else
+            row = model_create(db, &self.table(), &a)
+        if str_len(&row) == 0
+            return self.build(&Kv.new())
+        self.from_row(&row)
+
+    method destroy(&self, db: &mut Db) -> Int ! io, alloc
+        if self.id() <= 0
+            return 0
+        model_delete(db, &self.table(), self.id())
+
+    method to_json(&self) -> String ! alloc
+        model_json(self.id(), &self.attrs(), &self.numeric_fields())

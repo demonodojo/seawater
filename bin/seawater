@@ -157,7 +157,10 @@ fn ${T}_update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     Response.redirect(&("/$T/" + int_to_str(id)))
 
 fn ${T}_destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    n = $C.destroy(db, c.param_int(&"id"))
+    rec = $C.find(db, c.param_int(&"id"))
+    if rec.persisted() == 0
+        return Response.not_found()
+    n = rec.destroy(db)
     x = c.flash_set(&"notice", "$C eliminado")
     Response.redirect(&"/$T")
 
@@ -219,27 +222,24 @@ TPL
         low=$n; cls=${n^}; table=${n}s
         mkdir -p app/models db/migrate
         num=$(printf '%03d' $(( $(ls db/migrate/*.sql 2>/dev/null | grep -vc '\.down\.sql') + 1 )))
-        cols=""; fields=""; ctor=""; frow=""; attrs=""; errs=""; json=""; first=1
+        cols=""; fields=""; ctor=""; attrs=""; rules=""; nums=""
         for spec in "$@"; do
           f=${spec%%:*}; t=${spec#*:}; [[ $spec == *:* ]] || t=string
           case "$t" in
-            string|text) sql=text; st=String; get="attrs.get(&\"$f\")"; row="json_get_str(&d, n, &\"$f\")"
-              att="    x = kv.set(&\"$f\", self.$f.clone())"; err="    x = validate_presence(&mut e, &a, &\"$f\")"; jv="&json_quote(&self.$f)" ;;
-            integer|boolean) sql=$([[ $t == integer ]] && echo bigint || echo boolean); st=Int; get="attrs.get_int(&\"$f\")"; row="json_get_int(&d, n, &\"$f\")"
-              att="    x = kv.set(&\"$f\", int_to_str(self.$f))"; err=""; jv="&int_to_str(self.$f)" ;;
-            float) sql="double precision"; st=String; get="attrs.get(&\"$f\")"; row="json_get_str(&d, n, &\"$f\")"
-              att="    x = kv.set(&\"$f\", self.$f.clone())"; err="    x = validate_numeric(&mut e, &a, &\"$f\")"; jv="&json_quote(&self.$f)" ;;
+            string|text) sql=text; st=String; get="attrs.get(&\"$f\")"
+              att="    x = kv.set(&\"$f\", self.$f.clone())"; rule="$f:presence" ;;
+            integer|boolean) sql=$([[ $t == integer ]] && echo bigint || echo boolean); st=Int; get="attrs.get_int(&\"$f\")"
+              att="    x = kv.set(&\"$f\", int_to_str(self.$f))"; rule=""; nums="${nums:+$nums,}$f" ;;
+            float) sql="double precision"; st=String; get="attrs.get(&\"$f\")"
+              att="    x = kv.set(&\"$f\", self.$f.clone())"; rule="$f:numeric"; nums="${nums:+$nums,}$f" ;;
             *) echo "tipo desconocido: $t (string text integer boolean float)" >&2; exit 1 ;;
           esac
           cols="$cols  $f $sql,
 "
           fields="$fields    $f: $st
 "
-          ctor="$ctor, $get"; frow="$frow, $row"; attrs="$attrs$att
-"; [[ -n $err ]] && errs="$errs$err
-"
-          [[ $first == 1 ]] || json="$json + \",\" + "; first=0
-          json="${json}jb_kv(&\"$f\", $jv)"
+          ctor="$ctor, $get"; attrs="$attrs$att
+"; [[ -n $rule ]] && rules="${rules:+$rules;}$rule"
         done
         cat > db/migrate/${num}_create_${table}.sql <<SQL
 CREATE TABLE $table (
@@ -250,68 +250,42 @@ SQL
         echo "DROP TABLE $table" > db/migrate/${num}_create_${table}.down.sql
         cat > app/models/$low.sal <<SAL
 # app/models/$low.sal — modelo $cls (tabla $table). Generado por seawater.
+# El comportamiento (valid, errors, save, destroy, to_json, load, list…) lo da el protocolo Model de
+# seawater/model.sal; aquí van las columnas, la tabla y las reglas. Redefine cualquier método con su firma.
 import "seawater/model.sal"
 import "seawater/util.sal"
-import "salkit/json.sal"
 
-struct $cls
+struct $cls impl Model[$cls]
     id: Int
 $fields
 init $cls(attrs: &Kv) ! alloc
     $cls(attrs.get_int(&"id")$ctor)
 
-static $cls.from_row(row: &String) -> $cls ! alloc
-    d = json_parse(row)
-    n = json_root(&d)
-    $cls(json_get_int(&d, n, &"id")$frow)
+method $cls.table(&self) -> String ! alloc
+    "$table"
 
-static $cls.all(db: &mut Db) -> String ! io, alloc
-    model_all(db, &"$table", &"id DESC")
-
-# Si no existe devuelve un $cls con id 0 (comprobar con persisted()).
-static $cls.find(db: &mut Db, id: Int) -> $cls ! io, alloc
-    row = model_find(db, &"$table", id)
-    if str_len(&row) == 0
-        return $cls.new(&Kv.new())
-    $cls.from_row(&row)
-
-static $cls.destroy(db: &mut Db, id: Int) -> Int ! io, alloc
-    model_delete(db, &"$table", id)
-
-method $cls.persisted(&self) -> Int
-    if self.id > 0
-        1
-    else
-        0
+method $cls.id(&self) -> Int
+    self.id
 
 method $cls.attrs(&self) -> Kv ! alloc
     kv = Kv.new()
 ${attrs}    kv
 
-method $cls.errors(&self) -> Kv ! alloc
-    a = self.attrs()
-    e = Kv.new()
-${errs}    e
+method $cls.build(&self, attrs: &Kv) -> $cls ! alloc
+    $cls.new(attrs)
 
-method $cls.valid(&self) -> Int ! alloc
-    if self.errors().len() == 0
-        1
-    else
-        0
+method $cls.rules(&self) -> String ! alloc
+    "$rules"
 
-method $cls.save(&self, db: &mut Db) -> $cls ! io, alloc
-    a = self.attrs()
-    row = ""
-    if self.id > 0
-        row = model_update(db, &"$table", self.id, &a)
-    else
-        row = model_create(db, &"$table", &a)
-    if str_len(&row) == 0
-        return $cls.new(&Kv.new())
-    $cls.from_row(&row)
+method $cls.numeric_fields(&self) -> String ! alloc
+    "$nums"
 
-method $cls.to_json(&self) -> String ! alloc
-    jb_obj(&(jb_kv(&"id", &int_to_str(self.id)) + "," + $json))
+# Si no existe devuelve un $cls con id 0 (comprobar con persisted()).
+static $cls.find(db: &mut Db, id: Int) -> $cls ! io, alloc
+    $cls.new(&Kv.new()).load(db, id)
+
+static $cls.all(db: &mut Db) -> String ! io, alloc
+    $cls.new(&Kv.new()).list(db, &"id DESC")
 SAL
         echo "creado app/models/$low.sal y db/migrate/${num}_create_${table}.sql" ;;
       *) echo "tipo no soportado: $kind" >&2; exit 1 ;;

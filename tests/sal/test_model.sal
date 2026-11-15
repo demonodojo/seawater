@@ -1,0 +1,75 @@
+import "../../model.sal"
+import "../../util.sal"
+import "support/assert.sal"
+import "support/tag_model.sal"
+
+# Tag vive en otro módulo: sal aún no admite dos tipos del mismo módulo con el mismo protocolo
+# con métodos provistos (E_TYPE "expected &B, found &A").
+
+# Un modelo mínimo: solo lo requerido por Model, más reglas y columnas numéricas propias.
+struct Item impl Model[Item]
+    id: Int
+    name: String
+    qty: Int
+
+init Item(attrs: &Kv) ! alloc
+    Item(attrs.get_int(&"id"), attrs.get(&"name"), attrs.get_int(&"qty"))
+
+method Item.table(&self) -> String ! alloc
+    "items"
+
+method Item.id(&self) -> Int
+    self.id
+
+method Item.attrs(&self) -> Kv ! alloc
+    kv = Kv.new()
+    x = kv.set(&"name", self.name.clone())
+    x = kv.set(&"qty", int_to_str(self.qty))
+    kv
+
+method Item.build(&self, attrs: &Kv) -> Item ! alloc
+    Item.new(attrs)
+
+method Item.rules(&self) -> String ! alloc
+    "name:presence,length=2..10;qty:numeric"
+
+method Item.numeric_fields(&self) -> String ! alloc
+    "qty"
+
+fn main() -> Int ! io, alloc
+    f = 0
+    a = Kv.new()
+    x = a.set(&"name", "x")
+    x = a.set(&"qty", "3")
+    it = Item.new(&a)
+    f = f + ck_int(it.persisted(), 0, 1)
+    f = f + ck_int(it.valid(), 0, 2)
+    f = f + ck_str(it.errors().get(&"name"), "es demasiado corto (mínimo 2)", 3)
+    f = f + ck_str(it.to_json(), "{\"id\":0,\"name\":\"x\",\"qty\":3}", 4)
+
+    r = it.from_row(&"{\"id\":7,\"name\":\"Tornillo\",\"qty\":12,\"extra\":true}")
+    f = f + ck_int(r.persisted(), 1, 10)
+    f = f + ck_int(r.id, 7, 11)
+    f = f + ck_str(r.name.clone(), "Tornillo", 12)
+    f = f + ck_int(r.qty, 12, 13)
+    f = f + ck_int(r.valid(), 1, 14)
+    f = f + ck_int(r.errors().len(), 0, 15)
+
+    t = Tag(3, "rojo")
+    f = f + ck_int(t.valid(), 1, 20)
+    f = f + ck_str(t.to_json(), "{\"id\":3,\"label\":\"rojo\"}", 21)
+
+    # El motor de reglas compartido con Record.
+    e = Kv.new()
+    v = Kv.new()
+    x = v.set(&"kind", "z")
+    x = v.set(&"price", "1.5")
+    f = f + ck_int(validate_rules(&mut e, &v, &"kind:inclusion=a|b;price:numeric;slug:unique;title:presence"), 2, 30)
+    f = f + ck_int(e.has(&"slug"), 0, 31)
+
+    j = row_to_kv(&"{\"a\":true,\"b\":null,\"c\":[1,2]}")
+    f = f + ck_str(j.get(&"a"), "1", 40)
+    f = f + ck_str(j.get(&"b"), "", 41)
+    f = f + ck_str(j.get(&"c"), "[1,2]", 42)
+    f = f + ck_str(model_json(5, &v, &"price"), "{\"id\":5,\"kind\":\"z\",\"price\":1.5}", 43)
+    f

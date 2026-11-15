@@ -27,6 +27,13 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - No hay `borrow`/`take`/`keep`: el modelo es el de Rust (move por defecto, `&T`/`&mut T`, `.clone()`).
 - Los controladores se llaman desde `app_dispatch`, que recibe el `Ctx` prestado: no lo consumas ni lo guardes.
 
+## Modelos
+
+- Un modelo tipado implementa `Model[T]` (`model.sal`): escribe `table`, `id`, `attrs`, `build` (y si quiere `rules`, `numeric_fields`); el resto lo da el protocolo. No copies `save`/`valid`/`to_json` entre modelos: si falta algo común, añádelo como método provisto del protocolo.
+- Un método provisto y un `static` del mismo nombre chocan (`Tipo__nombre`): por eso el protocolo usa `load`/`list` y el modelo expone `static T.find`/`T.all`.
+- Límites actuales de sal: no se admiten comentarios dentro del cuerpo de un `protocol` (E_PARSE); dos tipos del mismo módulo con el mismo protocolo con métodos provistos dan E_TYPE ("expected &B, found &A"): un modelo por módulo.
+- Las validaciones van por `validate_rules` / `validate_unique` (las comparte `Record`).
+
 ## Mapas de cadenas
 
 - Se usa `Kv` (`util.sal`), un `struct` sobre `Dict[String, String]`: `kv.get(&k)`, `kv.set(&k, v)`, `kv.has(&k)`, `kv.remove(&k)`, `kv.len()`, `kv.merge(&otro)`, `kv.clear()`.

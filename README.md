@@ -23,7 +23,7 @@ miapp/
 | `response.sal` | `Response.html/text/json/redirect/not_found/with_status…`, `.set_cookie`, `.wire` |
 | `controller.sal` | `Ctx` (init `Ctx.new`): `.render .param .permit .flash_set .session_set .action_is .wants_json`; la base va aparte (`db: &mut Db`) |
 | `view.sal` | plantillas `{{ x }}`, `{{{ raw }}}`, `{% if/elsif/else/unless/each/render %}`, filtros, layouts |
-| `model.sal` | `model_all/find/create/update/delete/where`, `db_json_*` (Postgres devuelve JSON con `to_jsonb`), validaciones |
+| `model.sal` | protocolo `Model[T]` para modelos tipados, `model_all/find/create/update/delete/where`, `db_json_*` (Postgres devuelve JSON con `to_jsonb`), validaciones (`validate_rules`) |
 | `record.sal` | ORM dinámico: `Query.from(t).where(..).order(..).limit(..).all(db)` y `Record` (`find`, `save`, `changed`, `validates`, `has_many`, `belongs_to`) |
 | `migrate.sal` | `db_migrate`, `db_rollback` con `schema_migrations` |
 | `session.sal` | cookie firmada HMAC-SHA-256, flash, token CSRF |
@@ -62,6 +62,45 @@ seawater generate model|controller ...
 ## Tests
 
 `sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`.
+
+## Modelos tipados (`Model[T]`)
+
+Un modelo es un struct con sus columnas que implementa el protocolo `Model` de `model.sal`. Solo escribe lo
+que depende de sus campos; el resto (`persisted`, `errors`, `valid`, `errors_db`/`valid_db` con `unique`,
+`from_row`, `load`, `list`, `save`, `destroy`, `to_json`) lo pone el protocolo, y se puede redefinir con
+la misma firma.
+
+```sal
+struct Post impl Model[Post]
+    id: Int
+    title: String
+
+init Post(attrs: &Kv) ! alloc
+    Post(attrs.get_int(&"id"), attrs.get(&"title"))
+
+method Post.table(&self) -> String ! alloc
+    "posts"
+method Post.id(&self) -> Int
+    self.id
+method Post.attrs(&self) -> Kv ! alloc          # columnas a guardar, sin id
+    kv = Kv.new()
+    x = kv.set(&"title", self.title.clone())
+    kv
+method Post.build(&self, attrs: &Kv) -> Post ! alloc
+    Post.new(attrs)
+method Post.rules(&self) -> String ! alloc      # opcional; mismo formato que Record.validates
+    "title:presence,length=3..80"
+
+# Los protocolos no tienen `static`: las búsquedas son métodos sobre un valor cualquiera del tipo.
+static Post.find(db: &mut Db, id: Int) -> Post ! io, alloc
+    Post.new(&Kv.new()).load(db, id)
+static Post.all(db: &mut Db) -> String ! io, alloc
+    Post.new(&Kv.new()).list(db, &"id DESC")
+```
+
+`numeric_fields` (provisto, `""`) lista las columnas que `to_json` escribe como números. `seawater generate model`
+genera este esqueleto. Cada modelo en su propio módulo (`app/models/x.sal`): sal aún no admite dos tipos del
+mismo módulo que implementen un protocolo con métodos provistos.
 
 ## ORM (`record.sal`)
 

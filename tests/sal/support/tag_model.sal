@@ -1,0 +1,21 @@
+import "../../../model.sal"
+import "../../../util.sal"
+
+# Sin redefinir nada: rules "" y to_json todo como texto.
+struct Tag impl Model[Tag]
+    id: Int
+    label: String
+
+method Tag.table(&self) -> String ! alloc
+    "tags"
+
+method Tag.id(&self) -> Int
+    self.id
+
+method Tag.attrs(&self) -> Kv ! alloc
+    kv = Kv.new()
+    x = kv.set(&"label", self.label.clone())
+    kv
+
+method Tag.build(&self, attrs: &Kv) -> Tag ! alloc
+    Tag(attrs.get_int(&"id"), attrs.get(&"label"))

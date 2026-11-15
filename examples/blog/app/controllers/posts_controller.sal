@@ -56,7 +56,10 @@ fn posts_update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     Response.redirect(&("/posts/" + int_to_str(id)))
 
 fn posts_destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    n = Post.destroy(db, c.param_int(&"id"))
+    rec = Post.find(db, c.param_int(&"id"))
+    if rec.persisted() == 0
+        return Response.not_found()
+    n = rec.destroy(db)
     x = c.flash_set(&"notice", "Post eliminado")
     Response.redirect(&"/posts")
 

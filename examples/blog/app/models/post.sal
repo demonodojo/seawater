@@ -1,15 +1,15 @@
-# app/models/post.sal — modelo Post (tabla posts) sobre las ayudas de seawater/model.sal.
+# app/models/post.sal — modelo Post (tabla posts). El comportamiento sale del protocolo
+# Model de seawater/model.sal; aquí solo van las columnas, la tabla y las reglas.
 #
 #   p = Post.new(attrs)          # attrs: kv title/body (p. ej. c.permit("post", "title,body"))
-#   p.valid()  p.errors()        # validaciones
+#   p.valid()  p.errors()        # validaciones (rules)
 #   saved = p.save(db)           # INSERT, o UPDATE si p.id > 0; id 0 = no se guardó
-#   Post.find(db, 7)  Post.all(db)  Post.destroy(db, 7)  p.to_json()
+#   Post.find(db, 7)  Post.all(db)  p.destroy(db)  p.to_json()
 
 import "seawater/model.sal"
 import "seawater/util.sal"
-import "salkit/json.sal"
 
-struct Post
+struct Post impl Model[Post]
     id: Int
     title: String
     body: String
@@ -17,30 +17,11 @@ struct Post
 init Post(attrs: &Kv) ! alloc
     Post(attrs.get_int(&"id"), attrs.get(&"title"), attrs.get(&"body"))
 
-static Post.from_row(row: &String) -> Post ! alloc
-    d = json_parse(row)
-    n = json_root(&d)
-    Post(json_get_int(&d, n, &"id"), json_get_str(&d, n, &"title"), json_get_str(&d, n, &"body"))
+method Post.table(&self) -> String ! alloc
+    "posts"
 
-# Todos los posts, más recientes primero (JSON para las vistas).
-static Post.all(db: &mut Db) -> String ! io, alloc
-    model_all(db, &"posts", &"id DESC")
-
-# El post con ese id; si no existe, un Post con id 0 (comprobar con persisted()).
-static Post.find(db: &mut Db, id: Int) -> Post ! io, alloc
-    row = model_find(db, &"posts", id)
-    if str_len(&row) == 0
-        return Post(0, "", "")
-    Post.from_row(&row)
-
-static Post.destroy(db: &mut Db, id: Int) -> Int ! io, alloc
-    model_delete(db, &"posts", id)
-
-method Post.persisted(&self) -> Int
-    if self.id > 0
-        1
-    else
-        0
+method Post.id(&self) -> Int
+    self.id
 
 method Post.attrs(&self) -> Kv ! alloc
     kv = Kv.new()
@@ -48,32 +29,16 @@ method Post.attrs(&self) -> Kv ! alloc
     x = kv.set(&"body", self.body.clone())
     kv
 
-# kv campo -> mensaje; vacío si es válido.
-method Post.errors(&self) -> Kv ! alloc
-    a = self.attrs()
-    e = Kv.new()
-    x = validate_presence(&mut e, &a, &"title")
-    x = validate_length(&mut e, &a, &"title", 3, 80)
-    x = validate_presence(&mut e, &a, &"body")
-    e
+method Post.build(&self, attrs: &Kv) -> Post ! alloc
+    Post.new(attrs)
 
-method Post.valid(&self) -> Int ! alloc
-    if self.errors().len() == 0
-        1
-    else
-        0
+method Post.rules(&self) -> String ! alloc
+    "title:presence,length=3..80;body:presence"
 
-# Guarda y devuelve el Post resultante (id 0 si falló la base de datos: ver db_last_error).
-method Post.save(&self, db: &mut Db) -> Post ! io, alloc
-    a = self.attrs()
-    row = ""
-    if self.id > 0
-        row = model_update(db, &"posts", self.id, &a)
-    else
-        row = model_create(db, &"posts", &a)
-    if str_len(&row) == 0
-        return Post(0, "", "")
-    Post.from_row(&row)
+# El post con ese id; si no existe, un Post con id 0 (comprobar con persisted()).
+static Post.find(db: &mut Db, id: Int) -> Post ! io, alloc
+    Post.new(&Kv.new()).load(db, id)
 
-method Post.to_json(&self) -> String ! alloc
-    jb_obj(&(jb_kv(&"id", &int_to_str(self.id)) + "," + jb_kv(&"title", &json_quote(&self.title)) + "," + jb_kv(&"body", &json_quote(&self.body))))
+# Todos los posts, más recientes primero (JSON para las vistas).
+static Post.all(db: &mut Db) -> String ! io, alloc
+    Post.new(&Kv.new()).list(db, &"id DESC")

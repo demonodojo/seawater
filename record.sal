@@ -293,21 +293,6 @@ method Record.changed(&self) -> List[String] ! alloc
         i = i + 1
     out
 
-# Texto de un nodo JSON escalar (objetos/arrays se serializan).
-fn rec_node_text(d: &JsonDoc, n: Int) -> String ! alloc
-    k = json_kind(d, n)
-    if k == 3
-        return json_str(d, n).clone()
-    if k == 4
-        return json_str(d, n).clone()
-    if k == 2
-        return "true"
-    if k == 1
-        return "false"
-    if k == 0
-        return ""
-    json_dump(d, n)
-
 # Sustituye los valores por los de una fila JSON '{...}' (la deja "limpia": sin cambios pendientes).
 method Record.load_row(&mut self, row: &String) -> Int ! alloc
     d = json_parse(row)
@@ -319,7 +304,7 @@ method Record.load_row(&mut self, row: &String) -> Int ! alloc
     c = json_first(&d, root)
     while c >= 0
         k = json_key(&d, c).clone()
-        v = rec_node_text(&d, c)
+        v = json_node_text(&d, c, 0)
         x = self.attrs.set(&k, v.clone())
         y = self.orig.set(&k, v)
         c = json_next(&d, c)
@@ -334,70 +319,13 @@ method Record.reload(&mut self, db: &mut Db) -> Int ! io, alloc
 
 # ---------------------------------------------------------------- validación
 
-fn rec_parse_range(spec: &String) -> List[Int] ! alloc
-    # "3..80" -> [3, 80]
-    out = List.new[Int]()
-    p = sk_index_of(spec, &"..")
-    if p < 0
-        out.push(0)
-        out.push(1000000)
-        return out
-    lo = str_slice(spec, 0, p)
-    hi = str_slice(spec, p + 2, str_len(spec))
-    a = 0
-    b = 1000000
-    if str_len(&lo) > 0
-        a = sk_parse_int(&lo)
-    if str_len(&hi) > 0
-        b = sk_parse_int(&hi)
-    out.push(a)
-    out.push(b)
-    out
-
 method Record.run_rules(&mut self, db: &mut Db, use_db: Int) -> Int ! io, alloc
-    x0 = self.errs.clear()
-    rules = self.rules.clone()
-    segs = sk_split_char(&rules, 59)
-    ns = segs.len()
-    i = 0
-    while i < ns
-        seg = sk_trim(segs.get(i))
-        c = sk_index_of(&seg, &":")
-        if c > 0
-            field = sk_trim(&str_slice(&seg, 0, c))
-            rs = sk_split_char(&str_slice(&seg, c + 1, str_len(&seg)), 44)
-            nr = rs.len()
-            j = 0
-            while j < nr
-                r = sk_trim(rs.get(j))
-                eq = sk_index_of(&r, &"=")
-                name = r.clone()
-                arg = ""
-                if eq > 0
-                    name = str_slice(&r, 0, eq)
-                    arg = str_slice(&r, eq + 1, str_len(&r))
-                if str_eq(&name, &"presence") != 0
-                    x = validate_presence(&mut self.errs, &self.attrs, &field)
-                elsif str_eq(&name, &"length") != 0
-                    rg = rec_parse_range(&arg)
-                    x = validate_length(&mut self.errs, &self.attrs, &field, rg.get(0), rg.get(1))
-                elsif str_eq(&name, &"numeric") != 0
-                    if str_len(&self.get(&field)) > 0
-                        x = validate_numeric(&mut self.errs, &self.attrs, &field)
-                elsif str_eq(&name, &"inclusion") != 0
-                    x = validate_inclusion(&mut self.errs, &self.attrs, &field, &sk_replace_all(&arg, &"|", &","))
-                elsif str_eq(&name, &"unique") != 0
-                    if use_db != 0
-                        v = self.get(&field)
-                        if str_len(&v) > 0
-                            q = Query.from(&self.table).where(&field, &v)
-                            if self.persisted() != 0
-                                q = q.where_op(&"id", &"!=", &self.get(&"id"))
-                            if q.exists(db) != 0
-                                x = self.errs.set(&field, "ya existe")
-                j = j + 1
-        i = i + 1
-    self.errs.len()
+    e = Kv.new()
+    n = validate_rules(&mut e, &self.attrs, &self.rules)
+    if use_db != 0
+        n = validate_unique(&mut e, &self.attrs, &self.rules, db, &self.table, self.id())
+    self.errs = e
+    n
 
 # Valida sin base de datos (ignora `unique`). 1 = válido.
 method Record.valid(&mut self) -> Int ! io, alloc
