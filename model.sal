@@ -21,6 +21,7 @@ import "salkit/strbuf.sal"
 import "salkit/int.sal"
 import "pgsal/pg.sal"
 import "salkit/json.sal"
+import "reflect/reflect.sal"
 
 # Conexión viva, último error, nº de conexiones y caché de esquema (lista plana: tabla, "col:tipo,...").
 struct Db
@@ -598,52 +599,189 @@ fn model_json(id: Int, attrs: &Kv, numeric: &String) -> String ! alloc
         i = i + 1
     jb_obj(&jb_join(&parts))
 
+# ---------------------------------------------------------------- columnas por reflexión
+
+# La tabla de un modelo por convención: el nombre del tipo en minúsculas y en plural (`Post` -> `posts`).
+fn model_table(type_name: &String) -> String ! alloc
+    out = ""
+    i = 0
+    while i < type_name.len()
+        c = type_name.char(i)
+        if c >= 65 && c <= 90
+            c = c + 32
+        out = out + String.from_char(c)
+        i = i + 1
+    out + "s"
+
+# El texto de una columna para la base de datos o un kv: `7`, `1.5`, `true`, el texto tal cual; "" si no hay.
+fn model_value_text(v: &Option[Value]) -> String ! alloc
+    match v
+        Some(VInt(n)) => n.to_str()
+        Some(VFloat(x)) => x.to_str()
+        Some(VBool(b)) => model_bool_text(*b)
+        Some(VStr(t)) => t.clone()
+        _ => ""
+
+# La columna en JSON: números y booleanos sin comillas, texto entre comillas, null si no hay.
+fn model_value_json(v: &Option[Value]) -> String ! alloc
+    match v
+        Some(VInt(n)) => n.to_str()
+        Some(VFloat(x)) => x.to_str()
+        Some(VBool(b)) => model_bool_text(*b)
+        Some(VStr(t)) => json_quote(&t)
+        _ => "null"
+
+# El `Value` de una columna de tipo `ty` (`Field.ty`) a partir de su texto (un kv o una fila JSON).
+fn model_value(ty: &String, text: &String) -> Value ! alloc
+    match ty
+        "Int" => VInt(sk_parse_int(text))
+        "Float" => VFloat(sw_parse_float(text))
+        "Bool" => VBool(sw_truthy(text))
+        _ => VStr(text.clone())
+
+fn model_bool_text(b: Bool) -> String ! alloc
+    if b
+        "true"
+    else
+        "false"
+
+# Un booleano de un formulario o de una fila: "1", "true", "t" y "on" son verdad.
+fn sw_truthy(s: &String) -> Bool
+    s.eq("1") == 1 || s.eq("true") == 1 || s.eq("t") == 1 || s.eq("on") == 1
+
+# Un `Float` desde su texto decimal (`-12.5`, `3`, `1e-3`); 0.0 si no empieza por un número.
+fn sw_parse_float(s: &String) -> Float ! alloc
+    n = s.len()
+    i = 0
+    neg = false
+    if sw_char_at(s, 0, n) == 45
+        neg = true
+        i = 1
+    elsif sw_char_at(s, 0, n) == 43
+        i = 1
+    v = 0.0
+    while sw_digit_at(s, i, n) >= 0
+        v = v * 10.0 + sw_digit_at(s, i, n).to_float()
+        i = i + 1
+    if sw_char_at(s, i, n) == 46
+        i = i + 1
+        scale = 1.0
+        while sw_digit_at(s, i, n) >= 0
+            scale = scale / 10.0
+            v = v + sw_digit_at(s, i, n).to_float() * scale
+            i = i + 1
+    c = sw_char_at(s, i, n)
+    if c == 101 || c == 69
+        i = i + 1
+        eneg = false
+        if sw_char_at(s, i, n) == 45
+            eneg = true
+            i = i + 1
+        elsif sw_char_at(s, i, n) == 43
+            i = i + 1
+        e = 0
+        while sw_digit_at(s, i, n) >= 0
+            e = e * 10 + sw_digit_at(s, i, n)
+            i = i + 1
+        p = 1.0
+        while e > 0
+            p = p * 10.0
+            e = e - 1
+        if eneg
+            v = v / p
+        else
+            v = v * p
+    if neg
+        0.0 - v
+    else
+        v
+
+# El carácter `i` de `s` (de longitud `n`), o -1 fuera de rango.
+fn sw_char_at(s: &String, i: Int, n: Int) -> Int
+    if i < n
+        s.char(i)
+    else
+        0 - 1
+
+# El dígito en `i`, o -1 si no hay un dígito ahí.
+fn sw_digit_at(s: &String, i: Int, n: Int) -> Int
+    c = sw_char_at(s, i, n)
+    if c >= 48 && c <= 57
+        c - 48
+    else
+        0 - 1
+
 # ---------------------------------------------------------------- protocolo Model
 
-# Un modelo tipado: un struct con sus columnas como campos que implementa `Model[Él mismo]`.
+# Un modelo tipado: un struct con sus columnas como campos que implementa `Model` y `Reflect`.
+# Por reflexión, el protocolo sabe qué columnas tiene, de qué tipo y cómo leerlas y escribirlas, así
+# que el modelo solo declara sus campos y, si quiere, sus reglas:
 #
-#   struct Post impl Model[Post]
+#   import "seawater/model.sal"
+#   import "reflect/reflect.sal"          # dependencia `reflect = { std = "reflect" }` en Sal.toml
+#
+#   struct Post impl Model, Reflect
 #       id: Int
 #       title: String
+#       votes: Int
 #
-#   init Post(attrs: &Kv) ! alloc                 # desde un kv (incluye "id")
-#       Post(attrs.get_int(&"id"), attrs.get(&"title"))
-#   method Post.table(&self) -> String ! alloc   "posts"
-#   method Post.id(&self) -> Int                  self.id
-#   method Post.attrs(&self) -> Kv ! alloc        # columnas a guardar, sin id
-#   method Post.build(&self, attrs: &Kv) -> Post ! alloc   Post.new(attrs)
 #   method Post.rules(&self) -> String ! alloc    "title:presence,length=3..80"   # opcional
 #
-# Con eso recibe persisted, errors, valid, errors_db, valid_db, from_row, load, list, save, destroy y
-# to_json. Cualquiera se puede redefinir con la misma firma. Los protocolos no tienen `static`: las
-# búsquedas son métodos sobre un valor cualquiera del tipo (`Post.new(&Kv.new()).load(db, 7)`); el
-# modelo suele envolverlas en `static Post.find` / `static Post.all`.
+#   p = Post.build(&attrs)        # desde un kv (un formulario); la columna que falta queda a cero
+#   p.valid()  p.errors()  saved = p.save(db)  p.destroy(db)  p.to_json()
+#   Post.find(db, 7)  Post.all(db)  Post.list(db, &"title")  Post.from_row(&row)
 #
-# Requeridos: table, id, attrs (columnas a guardar, sin id) y build (un valor desde un kv con "id").
+# Columnas: Int, Float, Bool y String (`Reflect` da cero, `0.0`, `false` o "" a la que falta). La
+# columna `id` (Int) es la clave; las demás se guardan. Todo método provisto se puede redefinir con
+# la misma firma: `table` si la tabla no es el plural en minúsculas del tipo, `attrs` para no guardar
+# alguna columna, `to_json` para otra forma.
+#
 # Provistos:
+#   table            el nombre del tipo en minúsculas y en plural (`Post` -> "posts")
+#   id               la columna `id` (0 si no está guardado)
+#   attrs            columnas a guardar como texto, sin id
 #   rules            reglas de validación (formato de validate_rules); "" por defecto
-#   numeric_fields   columnas que to_json escribe como números (lista con comas); "" por defecto
 #   errors / valid   validan `rules` sin base de datos; errors_db / valid_db añaden las reglas `unique`
-#   from_row         un valor desde una fila JSON '{...}'
-#   load(db, id)     la fila con ese id, o un valor sin persistir (persisted() == 0)
-#   list(db, order)  todas las filas como JSON '[...]' ("id DESC", "" = sin orden)
+#   build(attrs)     un valor desde un kv (incluido "id", si viene)
+#   from_row(row)    un valor desde una fila JSON '{...}'
+#   find(db, id)     la fila con ese id, o un valor sin persistir (persisted() == 0)
+#   all(db)          todas las filas como JSON '[...]', las más recientes primero
+#   list(db, order)  todas las filas en ese orden ("" = sin orden)
 #   save(db)         INSERT, o UPDATE si persisted(); devuelve el valor guardado (id 0 si falló:
 #                    ver db_last_error). No valida: llama antes a valid() o valid_db(db)
 #   destroy(db)      filas borradas (0 si no estaba guardado)
-#   to_json          '{"id":7,...}' con attrs()
-protocol Model[T]
+#   to_json          '{"id":7,...}' con cada columna con su tipo JSON
+protocol Model
+    # De `Reflect`: los genera el compilador para un `struct T impl Reflect`.
+    method type_name(&self) -> String ! alloc
+    method fields(&self) -> List[Field] ! alloc
+    method get_field(&self, name: &String) -> Option[Value] ! alloc
+    method set_field(&mut self, name: &String, v: Value) -> Result[Unit, String] ! alloc
+    static default() -> Self ! alloc
+
     method table(&self) -> String ! alloc
-    method id(&self) -> Int
+        model_table(&self.type_name())
+
+    method id(&self) -> Int ! alloc
+        match self.get_field(&"id")
+            Some(VInt(n)) => n
+            _ => 0
+
     method attrs(&self) -> Kv ! alloc
-    method build(&self, attrs: &Kv) -> T ! alloc
+        kv = Kv.new()
+        fs = self.fields()
+        i = 0
+        while i < fs.len()
+            f = fs.get(i)
+            if f.name.eq("id") == 0
+                kv.set(&f.name, model_value_text(&self.get_field(&f.name)))
+            i = i + 1
+        kv
 
     method rules(&self) -> String ! alloc
         ""
 
-    method numeric_fields(&self) -> String ! alloc
-        ""
-
-    method persisted(&self) -> Int
+    method persisted(&self) -> Int ! alloc
         if self.id() > 0
             1
         else
@@ -651,7 +789,7 @@ protocol Model[T]
 
     method errors(&self) -> Kv ! alloc
         e = Kv.new()
-        x = validate_rules(&mut e, &self.attrs(), &self.rules())
+        validate_rules(&mut e, &self.attrs(), &self.rules())
         e
 
     method valid(&self) -> Int ! alloc
@@ -662,7 +800,7 @@ protocol Model[T]
 
     method errors_db(&self, db: &mut Db) -> Kv ! io, alloc
         e = self.errors()
-        x = validate_unique(&mut e, &self.attrs(), &self.rules(), db, &self.table(), self.id())
+        validate_unique(&mut e, &self.attrs(), &self.rules(), db, &self.table(), self.id())
         e
 
     method valid_db(&self, db: &mut Db) -> Int ! io, alloc
@@ -671,28 +809,44 @@ protocol Model[T]
         else
             0
 
-    method from_row(&self, row: &String) -> T ! alloc
-        self.build(&row_to_kv(row))
+    static build(attrs: &Kv) -> Self ! alloc
+        v = Self.default()
+        fs = v.fields()
+        i = 0
+        while i < fs.len()
+            f = fs.get(i)
+            if attrs.has(&f.name) != 0
+                v.set_field(&f.name, model_value(&f.ty, &attrs.get(&f.name)))
+            i = i + 1
+        v
 
-    method load(&self, db: &mut Db, id: Int) -> T ! io, alloc
-        row = model_find(db, &self.table(), id)
-        if str_len(&row) == 0
-            return self.build(&Kv.new())
-        self.from_row(&row)
+    static from_row(row: &String) -> Self ! alloc
+        Self.build(&row_to_kv(row))
 
-    method list(&self, db: &mut Db, order: &String) -> String ! io, alloc
-        model_all(db, &self.table(), order)
+    static find(db: &mut Db, id: Int) -> Self ! io, alloc
+        t = Self.default()
+        row = model_find(db, &t.table(), id)
+        if row.len() == 0
+            return t
+        Self.from_row(&row)
 
-    method save(&self, db: &mut Db) -> T ! io, alloc
+    static list(db: &mut Db, order: &String) -> String ! io, alloc
+        t = Self.default()
+        model_all(db, &t.table(), order)
+
+    static all(db: &mut Db) -> String ! io, alloc
+        Self.list(db, &"id DESC")
+
+    method save(&self, db: &mut Db) -> Self ! io, alloc
         a = self.attrs()
         row = ""
         if self.id() > 0
             row = model_update(db, &self.table(), self.id(), &a)
         else
             row = model_create(db, &self.table(), &a)
-        if str_len(&row) == 0
-            return self.build(&Kv.new())
-        self.from_row(&row)
+        if row.len() == 0
+            return Self.default()
+        Self.from_row(&row)
 
     method destroy(&self, db: &mut Db) -> Int ! io, alloc
         if self.id() <= 0
@@ -700,4 +854,11 @@ protocol Model[T]
         model_delete(db, &self.table(), self.id())
 
     method to_json(&self) -> String ! alloc
-        model_json(self.id(), &self.attrs(), &self.numeric_fields())
+        parts = List.new[String]()
+        fs = self.fields()
+        i = 0
+        while i < fs.len()
+            f = fs.get(i)
+            parts.push(jb_kv(&f.name, &model_value_json(&self.get_field(&f.name))))
+            i = i + 1
+        jb_obj(&jb_join(&parts))

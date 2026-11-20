@@ -24,7 +24,7 @@ fn posts_new(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
 
 fn posts_create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     attrs = c.permit(&"post", &"title,body")
-    rec = Post.new(&attrs)
+    rec = Post.build(&attrs)
     if rec.valid() == 0
         ctx = form_ctx(&rec.to_json(), &rec.errors(), &"/posts", &"post")
         return c.render_status_view(422, &"posts/new", &ctx)
@@ -44,7 +44,7 @@ fn posts_edit(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
 fn posts_update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     id = c.param_int(&"id")
     attrs = c.permit(&"post", &"title,body")
-    rec = Post.new(&attrs)
+    rec = Post.build(&attrs)
     rec.id = id
     if rec.valid() == 0
         ctx = form_ctx(&rec.to_json(), &rec.errors(), &("/posts/" + int_to_str(id)), &"patch")

@@ -1,44 +1,19 @@
-# app/models/post.sal — modelo Post (tabla posts). El comportamiento sale del protocolo
-# Model de seawater/model.sal; aquí solo van las columnas, la tabla y las reglas.
+# app/models/post.sal — modelo Post (tabla posts). El comportamiento sale del protocolo Model de
+# seawater/model.sal y de la reflexión (`Reflect`); aquí solo van las columnas y las reglas.
 #
-#   p = Post.new(attrs)          # attrs: kv title/body (p. ej. c.permit("post", "title,body"))
+#   p = Post.build(&attrs)       # attrs: kv title/body (p. ej. c.permit("post", "title,body"))
 #   p.valid()  p.errors()        # validaciones (rules)
 #   saved = p.save(db)           # INSERT, o UPDATE si p.id > 0; id 0 = no se guardó
 #   Post.find(db, 7)  Post.all(db)  p.destroy(db)  p.to_json()
 
 import "seawater/model.sal"
 import "seawater/util.sal"
+import "reflect/reflect.sal"
 
-struct Post impl Model[Post]
+struct Post impl Model, Reflect
     id: Int
     title: String
     body: String
 
-init Post(attrs: &Kv) ! alloc
-    Post(attrs.get_int(&"id"), attrs.get(&"title"), attrs.get(&"body"))
-
-method Post.table(&self) -> String ! alloc
-    "posts"
-
-method Post.id(&self) -> Int
-    self.id
-
-method Post.attrs(&self) -> Kv ! alloc
-    kv = Kv.new()
-    x = kv.set(&"title", self.title.clone())
-    x = kv.set(&"body", self.body.clone())
-    kv
-
-method Post.build(&self, attrs: &Kv) -> Post ! alloc
-    Post.new(attrs)
-
 method Post.rules(&self) -> String ! alloc
     "title:presence,length=3..80;body:presence"
-
-# El post con ese id; si no existe, un Post con id 0 (comprobar con persisted()).
-static Post.find(db: &mut Db, id: Int) -> Post ! io, alloc
-    Post.new(&Kv.new()).load(db, id)
-
-# Todos los posts, más recientes primero (JSON para las vistas).
-static Post.all(db: &mut Db) -> String ! io, alloc
-    Post.new(&Kv.new()).list(db, &"id DESC")

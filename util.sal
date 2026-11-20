@@ -5,16 +5,14 @@
 # `keys()` devuelve las claves ordenadas, de modo que recorrerlo es determinista:
 #   ks = kv.keys()  ;  i < ks.len()  ;  k = ks.get(i)  ;  kv.get(k)
 #
-# El preludio de sal no se inyecta, así que `Option` (que devuelve `Dict.get`) se define aquí.
-# Si tu aplicación importa este módulo no debe definir otro `Option`.
+# El preludio de sal no se inyecta: `Option` y `Result` (los de `Dict.get` y de la reflexión) llegan
+# de `reflect/reflect.sal`, que los recibe de sal por no importar nada. Si tu aplicación importa
+# este módulo no debe definir otro `Option` ni otro `Result`.
 
 import "io/io.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
-
-enum Option[T]
-    None
-    Some(T)
+import "reflect/reflect.sal"
 
 struct Kv
     d: Dict[String, String]

@@ -3,51 +3,32 @@ import "../../util.sal"
 import "support/assert.sal"
 import "support/tag_model.sal"
 
+import "reflect/reflect.sal"
+
 # Tag vive en otro módulo: sal aún no admite dos tipos del mismo módulo con el mismo protocolo
 # con métodos provistos (E_TYPE "expected &B, found &A").
 
-# Un modelo mínimo: solo lo requerido por Model, más reglas y columnas numéricas propias.
-struct Item impl Model[Item]
+# Un modelo mínimo: sus columnas y sus reglas; lo demás sale de Model y de la reflexión.
+struct Item impl Model, Reflect
     id: Int
     name: String
     qty: Int
 
-init Item(attrs: &Kv) ! alloc
-    Item(attrs.get_int(&"id"), attrs.get(&"name"), attrs.get_int(&"qty"))
-
-method Item.table(&self) -> String ! alloc
-    "items"
-
-method Item.id(&self) -> Int
-    self.id
-
-method Item.attrs(&self) -> Kv ! alloc
-    kv = Kv.new()
-    x = kv.set(&"name", self.name.clone())
-    x = kv.set(&"qty", int_to_str(self.qty))
-    kv
-
-method Item.build(&self, attrs: &Kv) -> Item ! alloc
-    Item.new(attrs)
-
 method Item.rules(&self) -> String ! alloc
     "name:presence,length=2..10;qty:numeric"
-
-method Item.numeric_fields(&self) -> String ! alloc
-    "qty"
 
 fn main() -> Int ! io, alloc
     f = 0
     a = Kv.new()
     x = a.set(&"name", "x")
     x = a.set(&"qty", "3")
-    it = Item.new(&a)
+    it = Item.build(&a)
     f = f + ck_int(it.persisted(), 0, 1)
     f = f + ck_int(it.valid(), 0, 2)
     f = f + ck_str(it.errors().get(&"name"), "es demasiado corto (mínimo 2)", 3)
     f = f + ck_str(it.to_json(), "{\"id\":0,\"name\":\"x\",\"qty\":3}", 4)
 
-    r = it.from_row(&"{\"id\":7,\"name\":\"Tornillo\",\"qty\":12,\"extra\":true}")
+    r = Item.from_row(&"{\"id\":7,\"name\":\"Tornillo\",\"qty\":12,\"extra\":true}")
     f = f + ck_int(r.persisted(), 1, 10)
     f = f + ck_int(r.id, 7, 11)
     f = f + ck_str(r.name.clone(), "Tornillo", 12)
@@ -55,9 +36,28 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(r.valid(), 1, 14)
     f = f + ck_int(r.errors().len(), 0, 15)
 
-    t = Tag(3, "rojo")
+    f = f + ck_str(it.table(), "items", 5)
+    f = f + ck_int(it.id(), 0, 6)
+    f = f + ck_str(it.attrs().get(&"qty"), "3", 7)
+    f = f + ck_int(it.attrs().has(&"id"), 0, 8)
+
+    t = Tag(3, "rojo", 1.5, true)
     f = f + ck_int(t.valid(), 1, 20)
-    f = f + ck_str(t.to_json(), "{\"id\":3,\"label\":\"rojo\"}", 21)
+    f = f + ck_str(t.to_json(), "{\"id\":3,\"label\":\"rojo\",\"weight\":1.5,\"hidden\":true}", 21)
+    f = f + ck_str(t.table(), "tags", 22)
+
+    # Desde texto, con su tipo; la columna que falta queda a cero.
+    k = Kv.new()
+    x = k.set(&"id", "4")
+    x = k.set(&"weight", "-0.25")
+    x = k.set(&"hidden", "on")
+    g = Tag.build(&k)
+    f = f + ck_int(g.id, 4, 23)
+    f = f + ck_str(g.label.clone(), "", 24)
+    f = f + ck_str(g.weight.to_str(), "-0.25", 25)
+    f = f + ck_str(g.to_json(), "{\"id\":4,\"label\":\"\",\"weight\":-0.25,\"hidden\":true}", 26)
+    f = f + ck_str(g.attrs().get(&"hidden"), "true", 27)
+    f = f + ck_str(Tag.from_row(&"{\"id\":9,\"label\":\"x\",\"weight\":2,\"hidden\":false}").to_json(), "{\"id\":9,\"label\":\"x\",\"weight\":2,\"hidden\":false}", 28)
 
     # El motor de reglas compartido con Record.
     e = Kv.new()

@@ -23,6 +23,7 @@ version = "0.1.0"
 
 [dependencies]
 io = { std = "io" }
+reflect = { std = "reflect" }
 salkit = { path = "$FW/../salkit" }
 pgsal = { path = "$FW/../pgsal" }
 seawater = { path = "$FW" }
@@ -126,10 +127,10 @@ fn ${T}_show(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     c.render(&"$T/show", &("{\"$M\":" + rec.to_json() + "}"))
 
 fn ${T}_new(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    c.render(&"$T/new", &${T}_form_ctx(&$C.new(&Kv.new()).to_json(), &Kv.new(), &"/$T", &"post"))
+    c.render(&"$T/new", &${T}_form_ctx(&$C.default().to_json(), &Kv.new(), &"/$T", &"post"))
 
 fn ${T}_create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    rec = $C.new(&c.permit(&"$M", &"$permit"))
+    rec = $C.build(&c.permit(&"$M", &"$permit"))
     if rec.valid() == 0
         return c.render_status_view(422, &"$T/new", &${T}_form_ctx(&rec.to_json(), &rec.errors(), &"/$T", &"post"))
     saved = rec.save(db)
@@ -146,7 +147,7 @@ fn ${T}_edit(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
 
 fn ${T}_update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     id = c.param_int(&"id")
-    rec = $C.new(&c.permit(&"$M", &"$permit"))
+    rec = $C.build(&c.permit(&"$M", &"$permit"))
     rec.id = id
     if rec.valid() == 0
         return c.render_status_view(422, &"$T/edit", &${T}_form_ctx(&rec.to_json(), &rec.errors(), &("/$T/" + int_to_str(id)), &"patch"))
@@ -222,24 +223,21 @@ TPL
         low=$n; cls=${n^}; table=${n}s
         mkdir -p app/models db/migrate
         num=$(printf '%03d' $(( $(ls db/migrate/*.sql 2>/dev/null | grep -vc '\.down\.sql') + 1 )))
-        cols=""; fields=""; ctor=""; attrs=""; rules=""; nums=""
+        cols=""; fields=""; rules=""
         for spec in "$@"; do
           f=${spec%%:*}; t=${spec#*:}; [[ $spec == *:* ]] || t=string
           case "$t" in
-            string|text) sql=text; st=String; get="attrs.get(&\"$f\")"
-              att="    x = kv.set(&\"$f\", self.$f.clone())"; rule="$f:presence" ;;
-            integer|boolean) sql=$([[ $t == integer ]] && echo bigint || echo boolean); st=Int; get="attrs.get_int(&\"$f\")"
-              att="    x = kv.set(&\"$f\", int_to_str(self.$f))"; rule=""; nums="${nums:+$nums,}$f" ;;
-            float) sql="double precision"; st=String; get="attrs.get(&\"$f\")"
-              att="    x = kv.set(&\"$f\", self.$f.clone())"; rule="$f:numeric"; nums="${nums:+$nums,}$f" ;;
+            string|text) sql=text; st=String; rule="$f:presence" ;;
+            integer) sql=bigint; st=Int; rule="" ;;
+            boolean) sql=boolean; st=Bool; rule="" ;;
+            float) sql="double precision"; st=Float; rule="" ;;
             *) echo "tipo desconocido: $t (string text integer boolean float)" >&2; exit 1 ;;
           esac
           cols="$cols  $f $sql,
 "
           fields="$fields    $f: $st
 "
-          ctor="$ctor, $get"; attrs="$attrs$att
-"; [[ -n $rule ]] && rules="${rules:+$rules;}$rule"
+          [[ -n $rule ]] && rules="${rules:+$rules;}$rule"
         done
         cat > db/migrate/${num}_create_${table}.sql <<SQL
 CREATE TABLE $table (
@@ -250,42 +248,18 @@ SQL
         echo "DROP TABLE $table" > db/migrate/${num}_create_${table}.down.sql
         cat > app/models/$low.sal <<SAL
 # app/models/$low.sal — modelo $cls (tabla $table). Generado por seawater.
-# El comportamiento (valid, errors, save, destroy, to_json, load, list…) lo da el protocolo Model de
-# seawater/model.sal; aquí van las columnas, la tabla y las reglas. Redefine cualquier método con su firma.
+# El comportamiento (build, valid, errors, save, destroy, to_json, find, all…) lo dan el protocolo
+# Model de seawater/model.sal y la reflexión (\`Reflect\`): aquí van las columnas y las reglas.
+# Redefine cualquier método con su firma (\`table\` si la tabla no es "$table").
 import "seawater/model.sal"
 import "seawater/util.sal"
+import "reflect/reflect.sal"
 
-struct $cls impl Model[$cls]
+struct $cls impl Model, Reflect
     id: Int
 $fields
-init $cls(attrs: &Kv) ! alloc
-    $cls(attrs.get_int(&"id")$ctor)
-
-method $cls.table(&self) -> String ! alloc
-    "$table"
-
-method $cls.id(&self) -> Int
-    self.id
-
-method $cls.attrs(&self) -> Kv ! alloc
-    kv = Kv.new()
-${attrs}    kv
-
-method $cls.build(&self, attrs: &Kv) -> $cls ! alloc
-    $cls.new(attrs)
-
 method $cls.rules(&self) -> String ! alloc
     "$rules"
-
-method $cls.numeric_fields(&self) -> String ! alloc
-    "$nums"
-
-# Si no existe devuelve un $cls con id 0 (comprobar con persisted()).
-static $cls.find(db: &mut Db, id: Int) -> $cls ! io, alloc
-    $cls.new(&Kv.new()).load(db, id)
-
-static $cls.all(db: &mut Db) -> String ! io, alloc
-    $cls.new(&Kv.new()).list(db, &"id DESC")
 SAL
         echo "creado app/models/$low.sal y db/migrate/${num}_create_${table}.sql" ;;
       *) echo "tipo no soportado: $kind" >&2; exit 1 ;;
