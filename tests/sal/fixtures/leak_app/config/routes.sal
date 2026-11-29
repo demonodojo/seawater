@@ -1,0 +1,13 @@
+import "seawater/router.sal"
+import "seawater/controller.sal"
+import "app/controllers/pages_controller.sal"
+
+fn app_routes() -> Routes ! alloc
+    r = Routes.new()
+    x = r.root(&"pages#home")
+    r
+
+fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    if c.controller_is(&"pages") != 0
+        return pages_dispatch(c, db)
+    Response.not_found()

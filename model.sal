@@ -33,6 +33,20 @@ struct Db
 init Db() ! alloc
     Db(PgConn(0 - 1, ""), "", 0, List.new[String]())
 
+# `Db` de una petición: reutiliza el socket del proceso y deja que los resultados, los errores y
+# la caché de esquema vivan en la región de la petición. Solo el fd vuelve al `Db` del proceso
+# (`adopt`); la caché no se hereda para no compartir punteros entre regiones.
+static Db.scoped(base: &Db) -> Db ! alloc
+    Db(PgConn(base.conn.fd, ""), "", base.conns, List.new[String]())
+
+method Db.adopt(&mut self, fd: Int) -> Int ! alloc
+    if fd != self.conn.fd
+        if fd >= 0
+            self.conns = self.conns + 1
+        self.conn = PgConn(fd, "")
+    self.err = ""
+    0
+
 fn db_last_error(db: &Db) -> String ! alloc
     db.err.clone()
 
@@ -499,6 +513,7 @@ fn db_schema_cached(cache: &List[String], table: &String) -> String ! alloc
     ""
 
 # Columnas de una tabla como Kv `columna -> tipo` (information_schema), con caché en `Db.schema`.
+# En una petición la caché es la del `Db` local (`Db.scoped`), así que muere con la región.
 fn db_schema(db: &mut Db, table: &String) -> Kv ! io, alloc
     out = Kv.new()
     hit = db_schema_cached(&db.schema, table)

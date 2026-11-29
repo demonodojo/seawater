@@ -1,0 +1,23 @@
+# App mínima para comprobar con --instrument que una petición no deja memoria viva.
+# No usa base de datos: la única ruta lee una vista. `sw_handle` hace el pipeline completo
+# (Ctx, sesión, CSRF, render, respuesta y región @arena), que es lo que debe quedar limpio.
+import "seawater/server.sal"
+import "seawater/model.sal"
+import "salkit/strbuf.sal"
+import "io/io.sal"
+
+fn exercise() -> Int ! io, alloc
+    routes = app_routes()
+    db = Db.new()
+    raw = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    i = 0
+    while i < 20
+        out = sw_handle(&raw, &routes, &mut db, &"clave-de-prueba")
+        if sk_starts_with(&out, &"HTTP/1.1 200") == 0
+            x = write_str_fd(2, &("respuesta inesperada: " + out + "\n"))
+            return 1
+        i = i + 1
+    0
+
+fn main() -> Int ! io, alloc
+    exercise()

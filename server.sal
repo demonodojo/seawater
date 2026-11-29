@@ -1,12 +1,18 @@
-# seawater/server.sal — servidor HTTP de un solo hilo y punto de entrada `sw_run()`.
+# seawater/server.sal — servidor HTTP por hilos y punto de entrada `sw_run()`.
 #
 # Por convención importa `config/routes.sal` de la aplicación, que define:
 #   fn app_routes() -> Routes ! alloc                       # la tabla de rutas (router)
 #   fn app_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc   # destino -> función
 #
+# Concurrencia: cada petición se atiende en un hilo nuevo. Los hilos de sal tienen ámbito (se unen antes
+# de que mueran los valores que prestan), así que `sw_serve` acepta hasta SEAWATER_CONCURRENCY conexiones
+# (8 por defecto), lanza un hilo por cada una y los une al acabar la tanda. Cada hilo tiene su propio
+# `Db`, que conecta a Postgres la primera vez que consulta y se cierra al terminar la petición.
+#
 # Entorno: PORT (3000), SEAWATER_ENV (development|production|test), SECRET_KEY_BASE (obligatoria en
-# producción), SEAWATER_VIEWS (app/views), SEAWATER_PUBLIC (public). Escucha en 127.0.0.1 (limitación de
-# la plataforma de sockets de sal): para exponerlo, ponlo detrás de un proxy inverso.
+# producción), SEAWATER_VIEWS (app/views), SEAWATER_PUBLIC (public), SEAWATER_CONCURRENCY (8). Escucha
+# en 127.0.0.1 (limitación de la plataforma de sockets de sal): para exponerlo, ponlo detrás de un
+# proxy inverso.
 
 import "config/routes.sal"
 import "app.sal"
@@ -83,19 +89,69 @@ fn sw_respond(c: &mut Ctx, public: &String, routes: &Routes, db: &mut Db) -> Res
 
 # Procesa una petición cruda y devuelve la respuesta HTTP serializada.
 fn sw_handle(raw: &String, routes: &Routes, db: &mut Db, secret: &String) -> String ! io, alloc
+    out = List.new[String]()
+    fd = sw_handle_arena(raw, routes, db, secret, &mut out)
+    x = db.adopt(fd)
+    if out.len() > 0
+        return out.get(0).clone()
+    ""
+
+# Una región por petición: al salir se liberan los locales y se descartan las páginas de la
+# región. `out` es `&mut List[String]`, así que el push copia la respuesta al montón del proceso
+# antes de que `sal_arena_leave` descarte las páginas. El `Db` de la petición es local y solo el
+# fd vuelve al `Db` del hilo; así ningún puntero de la región queda en una estructura que
+# sobrevive a la petición.
+@arena
+fn sw_handle_arena(raw: &String, routes: &Routes, base: &Db, secret: &String, out: &mut List[String]) -> Int ! io, alloc
+    local = Db.scoped(base)
     t0 = uptime_ms()
     views = env_or(&"SEAWATER_VIEWS", &"app/views")
     public = env_or(&"SEAWATER_PUBLIC", &"public")
     c = Ctx.new(raw, routes, secret, &views)
-    resp = sw_respond(&mut c, &public, routes, db)
+    resp = sw_respond(&mut c, &public, routes, &mut local)
     ms = uptime_ms() - t0
     x = sw_log(&c, &resp, ms)
-    sw_finish(&c, &mut resp, secret, ms)
+    wire = sw_finish(&c, &mut resp, secret, ms)
+    x2 = out.push(wire)
+    local.conn.fd
+
+# Atiende una conexión en el hilo que la recibe: lee la petición, la procesa y escribe la respuesta.
+# El `Db` es de este hilo (conecta al primer uso) y se cierra al acabar, así que Postgres ve una conexión
+# por petición en vuelo y ninguna se comparte entre hilos.
+fn sw_request(cfd: Int, routes: &Routes, secret: &String) -> Int ! io, alloc
+    db = Db.new()
+    raw = sw_read_request(cfd, 10000, 10485760)
+    if str_eq(&raw, &"TOO_LARGE") != 0
+        y = http_send(cfd, &"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    elsif str_len(&raw) > 0
+        out = sw_handle(&raw, routes, &mut db, secret)
+        y = http_send(cfd, &out)
+    z = db_disconnect(&mut db)
+    w = close_fd(cfd)
+    0
+
+# Acepta hasta `left` conexiones y atiende cada una en un hilo nuevo. La recursión mantiene vivos los
+# hilos de la tanda (`join` al volver); un `accept` sin conexiones cierra la tanda, para no acumular
+# esperas. Devuelve cuántas conexiones atendió.
+fn sw_accept_batch(lfd: Int, routes: &Routes, secret: &String, left: Int) -> Int ! io, alloc
+    if left <= 0
+        return 0
+    cfd = tcp_accept(lfd, 1000)
+    if cfd < 0
+        return 0
+    if cfd == lfd
+        return 0
+    t = Thread.spawn(sw_request, cfd, routes, secret)
+    n = sw_accept_batch(lfd, routes, secret, left - 1)
+    x = t.join()
+    n + 1
 
 fn sw_serve(port: Int) -> Int ! io, alloc
     routes = app_routes()
-    db = Db.new()
     secret = sw_secret()
+    conc = sk_parse_int(&env_or(&"SEAWATER_CONCURRENCY", &"8"))
+    if conc < 1
+        conc = 1
     if str_eq(&sw_env(), &"production") != 0
         if str_len(&getenv("SECRET_KEY_BASE")) == 0
             x = write_str_fd(2, &"SECRET_KEY_BASE es obligatoria en producción\n")
@@ -104,18 +160,9 @@ fn sw_serve(port: Int) -> Int ! io, alloc
     if lfd < 0
         x = write_str_fd(2, &("no se pudo escuchar en el puerto " + int_to_str(port) + "\n"))
         return 1
-    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env() + ")\n"))
+    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env() + ", " + int_to_str(conc) + " hilos por tanda)\n"))
     while 1 == 1
-        cfd = tcp_accept(lfd, 1000)
-        if cfd >= 0
-            if cfd != lfd
-                raw = sw_read_request(cfd, 10000, 10485760)
-                if str_eq(&raw, &"TOO_LARGE") != 0
-                    y = http_send(cfd, &"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                elsif str_len(&raw) > 0
-                    out = sw_handle(&raw, &routes, &mut db, &secret)
-                    y = http_send(cfd, &out)
-                z = close_fd(cfd)
+        n = sw_accept_batch(lfd, &routes, &secret, conc)
     0
 
 fn http_send(fd: Int, data: &String) -> Int ! io, alloc

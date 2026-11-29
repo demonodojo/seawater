@@ -1,0 +1,9 @@
+import "seawater/controller.sal"
+
+fn pages_home(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+    c.render(&"pages/home", &"{\"title\":\"Arena\"}")
+
+fn pages_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+    if c.action_is(&"home") != 0
+        return pages_home(c, db)
+    Response.not_found()

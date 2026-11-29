@@ -72,4 +72,18 @@ fn main() -> Int ! io, alloc
     f = f + ck_str(j.get(&"b"), "", 41)
     f = f + ck_str(j.get(&"c"), "[1,2]", 42)
     f = f + ck_str(model_json(5, &v, &"price"), "{\"id\":5,\"kind\":\"z\",\"price\":1.5}", 43)
+
+    # Db de una petición: hereda el socket y el contador, no la caché de esquema; `adopt`
+    # devuelve el fd y cuenta solo las conexiones nuevas.
+    d = Db.new()
+    d.conn.fd = 7
+    s = Db.scoped(&d)
+    f = f + ck_int(s.conn.fd, 7, 50)
+    f = f + ck_int(s.conns, 0, 51)
+    f = f + ck_int(s.schema.len(), 0, 52)
+    x = d.adopt(9)
+    f = f + ck_int(d.conn.fd, 9, 53)
+    f = f + ck_int(d.conns, 1, 54)
+    x = d.adopt(9)
+    f = f + ck_int(d.conns, 1, 55)
     f

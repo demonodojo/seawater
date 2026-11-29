@@ -1,0 +1,10 @@
+[package]
+name = "leak_app"
+version = "0.1.0"
+
+[dependencies]
+io = { std = "io" }
+reflect = { std = "reflect" }
+salkit = { path = "../../../../../salkit" }
+pgsal = { path = "../../../../../pgsal" }
+seawater = { path = "../../../.." }

@@ -5,7 +5,10 @@
 #   resp = <dispatch del controlador>                # si pre.status == 0
 #   wire = sw_finish(&c, &mut resp, secret, ms)      # cookie de sesión, cabeceras de seguridad
 #
-# `server.sal` los une con el bucle de aceptación y el dispatch de la aplicación.
+# `server.sal` los une con el bucle de aceptación y el dispatch de la aplicación, y hace las tres
+# cosas dentro de una región `@arena`: todo el heap de la petición (petición, sesión, modelos,
+# vistas y respuesta) se descarta de golpe al volver. Solo la respuesta serializada se copia al
+# montón del proceso (`&mut List[String]`).
 
 import "util.sal"
 import "request.sal"

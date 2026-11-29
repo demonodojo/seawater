@@ -32,6 +32,11 @@ miapp/
 Los tipos usan `method`, `static` e `init` de sal: `Response.redirect("/x")`, `c.render("posts/index", ctx)`, `Ctx.new(...)`.
 Acciones y despacho reciben el `Ctx` prestado (`&Ctx`, o `&mut Ctx` si escriben sesión/flash) y la base como `db: &mut Db`.
 
+Cada petición se atiende dentro de una región `@arena` (`sw_handle_arena`): la petición, la sesión, los modelos y
+las vistas se descartan de golpe al terminar, y solo la respuesta serializada se copia al montón del proceso.
+El `Db` de la petición es local (`Db.scoped`) sobre el `Db` del hilo que la atiende, así que ningún puntero
+de la región queda en estado persistente.
+
 ## Ejemplo
 
 ```bash
@@ -54,14 +59,19 @@ seawater generate model|controller ...
 
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater` (el resolutor de sal usa la raíz).
 - sal no tiene valores de función: el despacho `controlador#acción` es el `if` de `app_dispatch`.
-- Un solo hilo y una conexión; escucha en 127.0.0.1 (limitación de `tcp_listen`): usa un proxy inverso.
+- Cada petición va en un hilo nuevo: `sw_serve` acepta hasta `SEAWATER_CONCURRENCY` conexiones (8 por
+  defecto), lanza un hilo por cada una y los une al acabar la tanda. Cada hilo abre su propia conexión a
+  Postgres al primer uso y la cierra al terminar la petición.
+- Escucha en 127.0.0.1 (limitación de `tcp_listen`): usa un proxy inverso.
   Un `panic` aborta el proceso; `seawater server` lo reinicia.
 - En producción exige `SECRET_KEY_BASE`.
 - Propiedad: move por defecto, `&`/`&mut` y `.clone()`. Leer un campo `String` por valor (`p = c.req.path`) lo mueve.
 
 ## Tests
 
-`sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`.
+`sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`; para el compilador de `test_instrument.sal` se puede fijar `SAL_BIN`.
+
+`test_instrument.sal` compila `tests/sal/fixtures/leak_app` con `--instrument`, ejecuta 20 peticiones completas y falla si aparece cualquier evento (`LEAK`, `OOB`…) o queda memoria viva (usa `SAL_INSTRUMENT_STRICT=1`).
 
 ## Modelos tipados (`Model`)
 
