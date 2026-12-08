@@ -106,11 +106,10 @@ fn sw_qcol(name: &String, table: &String) -> String ! alloc
     post = str_slice(&t, p + 1, str_len(&t))
     sw_rebase(&(sw_ident(&pre) + "." + sw_ident(&post)), table)
 
-# Alias del JOIN para `FROM "tabla" alias`; vacío cuando el alias es la propia tabla.
-fn sw_join_alias(table: &String, alias: &String) -> String ! alloc
+# Alias del JOIN para `FROM "tabla" alias`. questdb-rust exige alias explícito incluso cuando
+# coincide con el nombre de la tabla (`JOIN "users" "users" ON ...`).
+fn sw_join_alias(alias: &String) -> String ! alloc
     if str_len(alias) == 0
-        return ""
-    if str_eq(alias, table) != 0
         return ""
     " " + sw_ident(alias)
 
@@ -147,7 +146,7 @@ method Query.group(&self, cols: &String) -> Query ! alloc
 # `Query.from("posts").join_as("posts", "p", &Arel.cols("posts.parent_id", "p.id"))`.
 method Query.join_on_as(&self, kind: &String, table: &String, alias: &String, expr: &Arel) -> Query ! alloc
     js = self.joins.clone()
-    js.push(Arel(kind.clone() + " JOIN " + sw_ident(table) + sw_join_alias(table, alias) + " ON " + sw_rebase(&expr.sql, &self.table), expr.params.clone(), expr.cols.clone()))
+    js.push(Arel(kind.clone() + " JOIN " + sw_ident(table) + sw_join_alias(alias) + " ON " + sw_rebase(&expr.sql, &self.table), expr.params.clone(), expr.cols.clone()))
     tabs = self.jtabs.clone()
     tabs.push(table.clone())
     Query(self.table.clone(), self.sel.clone(), js, tabs, self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone())
@@ -155,7 +154,8 @@ method Query.join_on_as(&self, kind: &String, table: &String, alias: &String, ex
 method Query.join_on(&self, kind: &String, table: &String, expr: &Arel) -> Query ! alloc
     self.join_on_as(kind, table, table, expr)
 
-# INNER JOIN; sin alias, el de la tabla es su nombre, así que `expr` cualifica sus columnas:
+# INNER JOIN; sin alias propio, se emite el de la tabla (`JOIN "users" "users"`, que questdb-rust exige),
+# así que `expr` cualifica sus columnas:
 # `Query.from("posts").join("users", &Arel.cols("posts.user_id", "users.id"))`.
 method Query.join(&self, table: &String, expr: &Arel) -> Query ! alloc
     self.join_on(&"INNER", table, expr)
@@ -164,10 +164,10 @@ method Query.join_as(&self, table: &String, alias: &String, expr: &Arel) -> Quer
     self.join_on_as(&"INNER", table, alias, expr)
 
 method Query.left_join(&self, table: &String, expr: &Arel) -> Query ! alloc
-    self.join_on(&"LEFT OUTER", table, expr)
+    self.join_on(&"LEFT", table, expr)
 
 method Query.left_join_as(&self, table: &String, alias: &String, expr: &Arel) -> Query ! alloc
-    self.join_on_as(&"LEFT OUTER", table, alias, expr)
+    self.join_on_as(&"LEFT", table, alias, expr)
 
 # Esquema de la tabla base más el de las tablas unidas (tipa los parámetros de sus columnas).
 method Query.schema(&self, db: &mut Db) -> Kv ! io, alloc
@@ -240,12 +240,15 @@ method Query.limit(&self, n: Int) -> Query ! alloc
 method Query.offset(&self, n: Int) -> Query ! alloc
     Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, n, self.extras.clone(), self.grp.clone())
 
-# Página 1..n de `per` filas.
+# Página 1..n de `per` filas (se recorta a la página 1 y a un tamaño mínimo de 1).
 method Query.page(&self, n: Int, per: Int) -> Query ! alloc
     p = n
     if p < 1
         p = 1
-    self.limit(per).offset((p - 1) * per)
+    size = per
+    if size < 1
+        size = 1
+    self.limit(size).offset((p - 1) * size)
 
 method Query.add_extra(&self, expr: &String) -> Query ! alloc
     e = self.extras.clone()
@@ -288,7 +291,7 @@ method Query.where_sql_joined(&self) -> String ! alloc
         return ""
     " WHERE " + arel_shift(&self.conds, self.join_count())
 
-# FROM con sus JOIN: `"posts" t INNER JOIN "users" ON ...`.
+# FROM con sus JOIN: `"posts" t INNER JOIN "users" "users" ON ...`.
 method Query.from_sql(&self) -> String ! alloc
     sw_ident(&self.table) + " t" + self.joins_sql()
 
@@ -304,10 +307,15 @@ method Query.to_sql(&self) -> String ! alloc
     if str_len(&self.extras) > 0
         sel = sel + ", " + self.extras
     sql = "SELECT " + sel + " FROM " + self.from_sql() + self.where_sql_joined() + self.group_sql() + self.ord
+    # Sin OFFSET: `LIMIT m, n` toma desde la fila m+1 hasta la n (lo que hace questdb-rust).
     if self.lim > 0
-        sql = sql + " LIMIT " + int_to_str(self.lim)
-    if self.off > 0
-        sql = sql + " OFFSET " + int_to_str(self.off)
+        if self.off > 0
+            sql = sql + " LIMIT " + int_to_str(self.off) + ", " + int_to_str(self.off + self.lim)
+        else
+            sql = sql + " LIMIT " + int_to_str(self.lim)
+    elsif self.off > 0
+        # Sin límite solo hay que saltar filas: n es el mayor Int de 32 bits.
+        sql = sql + " LIMIT " + int_to_str(self.off) + ", 2147483647"
     sql
 
 # Compila `sql` con los parámetros en el orden del SQL: primero los de los joins y luego los de las
@@ -329,9 +337,9 @@ method Query.bind(&self, schema: &Kv, sql: &String) -> Bound ! alloc
 method Query.compile(&self, schema: &Kv) -> Bound ! alloc
     self.bind(schema, &self.to_sql())
 
-# WHERE de la tabla base (sin joins).
+# WHERE de la tabla base (sin joins) para DELETE/UPDATE, que no llevan alias `t` en el FROM.
 method Query.compile_where(&self, schema: &Kv) -> Bound ! alloc
-    sw_bind_sql(&self.where_sql(), &self.params, &self.pcols, schema)
+    sw_bind_sql(&sw_unbase(&self.where_sql()), &self.params, &self.pcols, schema)
 
 # FROM + WHERE compilado (sin SELECT), para count y compañía con los joins incluidos.
 method Query.compile_from(&self, schema: &Kv) -> Bound ! alloc
@@ -432,7 +440,8 @@ method Query.update_all(&self, db: &mut Db, attrs: &Kv) -> Int ! io, alloc
         for i in 0..self.params.len()
             ps.push(self.params.get(i).clone())
             cols.push(self.pcols.get(i).clone())
-        sql = "UPDATE " + sw_ident(&self.table) + " SET " + sets + self.where_sql()
+        # Los parámetros del SET van antes que los del WHERE: desplaza sus `$n`.
+        sql = "UPDATE " + sw_ident(&self.table) + " SET " + sets + arel_shift(&sw_unbase(&self.where_sql()), k)
     schema = db_schema(db, &self.table)
     b = sw_bind_sql(&sql, &ps, &cols, &schema)
     r = db_query_p(db, &b.sql, &b.params)

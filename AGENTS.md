@@ -62,6 +62,8 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
   la tabla base es siempre `t`). La condición `ON` es un `Arel` (`Arel.cols("posts.user_id", "users.id")`); nombrar la
   tabla base (`posts.id`) se reescribe al alias `t`. `count`/`pluck`/`all`/`first` incluyen los joins; `delete_all` y
   `update_all` resuelven los ids con una consulta previa cuando hay joins (dos viajes). El `order` acepta columnas cualificadas.
+- `limit`/`offset`/`page` se compilan al `LIMIT m, n` de questdb-rust (desde la fila `m+1` hasta la `n`; no hay `OFFSET`):
+  `limit(20).offset(40)` da `LIMIT 40, 60`, y `offset(40)` solo da `LIMIT 40, 2147483647`.
 - QuestDB no soporta `HAVING`: agrupa con `group` y filtra el resultado (subconsulta o en la app).
 
 ## Mapas de cadenas
@@ -86,3 +88,4 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - Usar el compilador actual: `sal/target/debug/sal` (el de `~/.cargo/bin` es antiguo y no tiene `sal test`).
 - `sal install && sal test` en la raíz. Los tests viven en `tests/sal/test_*.sal` y devuelven el número de fallos como código de salida.
 - Para probar contra QuestDB: `examples/blog` (`docker compose up -d --wait`, `DATABASE_URL=questdb://admin:quest@127.0.0.1:55433/qdb`). El compose construye `questdb-rust` (`QUESTDB_RUST_DIR`, por defecto `../../../questdb-rust`) y expone PGWire en `55433`.
+- `sal test` incluye `test_db_integration.sal` (DELETE/UPDATE/JOIN contra questdb-rust; fixture en `tests/sal/fixtures/db_it`). Usa `SEAWATER_DB_URL`/`DATABASE_URL`, reutiliza el 55433 si escucha o levanta el compose `seawater-it`; sin base ni docker se omite.

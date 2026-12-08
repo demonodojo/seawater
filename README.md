@@ -83,6 +83,8 @@ seawater generate model|controller ...
 
 `test_generator.sal` crea apps temporales con `bin/seawater new` y `generate scaffold`/`controller`, comprueba que el despacho usa `match` (y que en un `app_dispatch` antiguo con `if` se inserta una rama `if`) y compila el resultado con el compilador actual (`SAL_BIN`).
 
+`test_db_integration.sal` ejecuta `tests/sal/fixtures/db_it/main.sal` contra un questdb-rust real y cubre `delete_all`/`destroy`/`update_all` con y sin JOIN, `save` de un registro cargado y JOINs (INNER, LEFT, alias, self-join y columnas de la tabla unida en el WHERE). Usa `SEAWATER_DB_URL`/`DATABASE_URL` si están definidas; si no, reutiliza un questdb en `127.0.0.1:55433` o levanta un compose aislado (`proyecto seawater-it`, imagen de `examples/blog`). Sin base ni docker se omite con `ok (omitido: ...)`.
+
 ## Modelos tipados (`Model`)
 
 Un modelo es un struct con sus columnas que implementa los protocolos `Model` de `model.sal` y `Reflect` de
@@ -139,4 +141,9 @@ x = p.set(&"title", "Nuevo")   # p.changed(); save hace UPDATE solo de lo cambia
 Sin herencia ni funciones como valores no hay callbacks automáticos: llama a tus hooks antes de `save`.
 Los valores de `Query`/`Record` se escriben como literales del tipo de su columna (`information_schema`):
 booleanos `TRUE`/`FALSE`, números sin comillas y texto entrecomillado.
+
+`questdb-rust` admite `DELETE` y `UPDATE` con `WHERE` multirfila, `RETURNING` y transacciones por conexión, así
+que `delete_all`, `destroy`, `save` y `model_update` funcionan con el dialecto PostgreSQL de la demo.
+Su JOIN solo acepta una comparación en el `ON` (`JOIN t a ON a.x = b.y`): las condiciones adicionales van en
+`where`/`where_arel` sobre columnas cualificadas, y el LEFT se emite como `LEFT JOIN` (no `LEFT OUTER JOIN`).
 Demostración completa: `examples/blog/tasks/record_demo.sal`.

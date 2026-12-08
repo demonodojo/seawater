@@ -301,6 +301,16 @@ fn sw_sql_literal(ty: &String, v: &String) -> String ! alloc
         return "NULL"
     pg_quote(v)
 
+# Tipo de una columna para tipar su parámetro. `users.active` también se busca como `active`:
+# el esquema de `Query` mezcla las columnas de la tabla base y de las tablas unidas.
+fn sw_schema_type(schema: &Kv, col: &String) -> String ! alloc
+    if schema.has(col) != 0
+        return schema.get(col)
+    parts = sk_split_char(col, 46)
+    if parts.len() == 0
+        return ""
+    schema.get(parts.get(parts.len() - 1))
+
 # Sustituye cada `$n` por el literal del tipo de su columna (`cols[n-1]`); los que no tienen
 # columna (where_raw) se conservan parametrizados y se renumera. No toca los `$` dentro de
 # cadenas ni identificadores entrecomillados.
@@ -368,7 +378,7 @@ fn sw_bind_sql(sql: &String, ps: &List[String], cols: &List[String], schema: &Kv
                     if pg_param_is_null(v) != 0
                         out = out + "NULL"
                     else
-                        out = out + sw_sql_literal(&schema.get(cols.get(idx - 1)), v)
+                        out = out + sw_sql_literal(&sw_schema_type(schema, cols.get(idx - 1)), v)
                 elsif digits > 0
                     if idx >= 1 && idx <= ps.len()
                         kept.push(ps.get(idx - 1).clone())
@@ -420,6 +430,42 @@ fn sw_rebase(sql: &String, table: &String) -> String ! alloc
                 else
                     out = out + "\"" + inner + "\""
                 i = j + 1
+        else
+            out = out + String.from_char(c)
+            i = i + 1
+    out
+
+# Quita el alias de la tabla base de una condición para sentencias sin FROM (`DELETE`, `UPDATE`):
+# `t."x"` y `"t"."x"` -> `"x"`. No toca lo que va entre comillas simples.
+fn sw_unbase(sql: &String) -> String ! alloc
+    out = ""
+    n = str_len(sql)
+    i = 0
+    while i < n
+        c = str_char(sql, i)
+        if c == 39
+            out = out + "'"
+            i = i + 1
+            while i < n
+                d = str_char(sql, i)
+                out = out + String.from_char(d)
+                i = i + 1
+                if d == 39
+                    break
+        elsif c == 116
+            # `t."col"`: se descarta el prefijo.
+            if i + 2 < n && str_char(sql, i + 1) == 46 && str_char(sql, i + 2) == 34
+                i = i + 2
+            else
+                out = out + "t"
+                i = i + 1
+        elsif c == 34
+            # `"t"."col"`: se descarta el prefijo.
+            if i + 4 < n && str_char(sql, i + 1) == 116 && str_char(sql, i + 2) == 34 && str_char(sql, i + 3) == 46 && str_char(sql, i + 4) == 34
+                i = i + 4
+            else
+                out = out + "\""
+                i = i + 1
         else
             out = out + String.from_char(c)
             i = i + 1

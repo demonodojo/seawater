@@ -64,6 +64,10 @@ Métodos: `where`, `where_op(col, op, val)`, `where_null`, `where_not_null`, `wh
 `add_extra(expr)`, `all`, `first`, `count`, `exists`, `pluck(db, col)`, `delete_all`, `update_all(db, kv)`.
 Un `op` no permitido se convierte en `=`.
 
+`limit`/`offset`/`page` se emiten como el `LIMIT m, n` de questdb-rust (desde la fila `m+1` hasta la `n`,
+sin `OFFSET`): `limit(20).offset(40)` genera `LIMIT 40, 60`; `offset(40)` solo genera `LIMIT 40, 2147483647`.
+`page(n, per)` recorta a la página 1 y a un tamaño mínimo de 1.
+
 ### Columnas y joins
 
 `select` recibe una lista de columnas separada por comas. Las simples salen de la tabla base (`t`),
@@ -77,7 +81,8 @@ q = Query.from(&"posts").select(&"id, title, views")
 counts = Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
 ```
 
-`join(table, expr)` / `left_join(table, expr)` unen una tabla cuyo alias es su propio nombre. La
+`join(table, expr)` / `left_join(table, expr)` unen una tabla cuyo alias es su propio nombre (se emite
+siempre: questdb-rust exige alias explícito en el `JOIN`). La
 condición `ON` es un `Arel`; para columnas con columna usa `Arel.cols(a, b)` o
 `Arel.col_cmp(a, op, b)` (sin parámetros) y `Arel.eq`/`frag` si lleva valor:
 
@@ -99,6 +104,8 @@ Los valores de un `ON` o de un `where` sobre una columna de la tabla unida se ti
 esa tabla (se consultan todas las tablas unidas). `count`/`pluck`/`all`/`first` incluyen los joins;
 con joins, `delete_all`/`update_all` resuelven primero los ids y operan por `id IN (...)` (dos viajes).
 QuestDB no soporta `HAVING`: filtra el resultado agrupado con una subconsulta o en la app.
+`questdb-rust` sí admite `DELETE` multirfila con `WHERE`, `UPDATE` y `RETURNING` (lo usan `delete_all`,
+`destroy`, `save` y `model_update`), y `BEGIN`/`COMMIT`/`ROLLBACK` por conexión.
 
 `to_sql()` devuelve la consulta con `$n` (inspección sin base de datos); `compile(&schema)` devuelve
 un `Bound` con los literales tipados y solo los parámetros de `where_raw`.
@@ -160,7 +167,10 @@ las vistas.
 
 ## Comprobar
 
-- `sal test` cubre la generación de SQL en `tests/sal/test_record.sal` (sin base de datos).
+- `sal test` cubre la generación de SQL en `tests/sal/test_record.sal` (sin base de datos) y ejecuta
+  `test_db_integration.sal` (fixture `tests/sal/fixtures/db_it`) contra questdb-rust: DELETE/UPDATE/JOIN
+  reales. Usa `SEAWATER_DB_URL`/`DATABASE_URL`, reutiliza el 55433 o levanta el compose `seawater-it`; sin
+  base ni docker se omite.
 - Contra QuestDB real: `examples/blog` (`docker compose up -d --wait`,
   `DATABASE_URL=questdb://admin:quest@127.0.0.1:55433/qdb`), `bin/seawater migrate` y
   `sal run tasks/record_demo.sal` como referencia completa.

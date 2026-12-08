@@ -86,4 +86,9 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(d.conns, 1, 54)
     x = d.adopt(9)
     f = f + ck_int(d.conns, 1, 55)
+
+    # DELETE/UPDATE no llevan alias `t`: sw_unbase quita el prefijo (sin tocar literales).
+    f = f + ck_str(sw_unbase(&"t.\"id\" = $1 AND \"t\".\"x\" IS NULL"), "\"id\" = $1 AND \"x\" IS NULL", 56)
+    f = f + ck_str(sw_unbase(&"t.\"a\" = 't.\"x\"'"), "\"a\" = 't.\"x\"'", 57)
+    f = f + ck_str(sw_unbase(&"count(*) > 2"), "count(*) > 2", 58)
     f

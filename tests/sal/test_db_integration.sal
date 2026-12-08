@@ -1,0 +1,14 @@
+# Integra en `sal test` la prueba de DELETE/UPDATE/JOIN contra questdb-rust. El trabajo pesado
+# (elegir/levantar la base y ejecutar el fixture) vive en db_integration.sh.
+import "io/process.sal"
+import "io/io.sal"
+import "salkit/strbuf.sal"
+
+fn main() -> Int ! io, alloc
+    out = spawn_capture_stdout(&"bash", &"tests/sal/db_integration.sh")
+    if sk_starts_with(&out, &"ok") != 0
+        0
+    else
+        msg = "FAIL test_db_integration: " + out
+        x = Fd.new(2).write_str(&msg)
+        1
