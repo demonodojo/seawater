@@ -95,9 +95,7 @@ method TplEnv.lookup(&self, path: &String) -> Int ! alloc
         if json_is_object(&self.d, self.root) == 0
             return 0 - 1
         cur = json_get(&self.d, self.root, first)
-    n = segs.len()
-    j = 1
-    while j < n
+    for j in 1..segs.len()
         if cur < 0
             return 0 - 1
         seg = segs.get(j)
@@ -110,7 +108,6 @@ method TplEnv.lookup(&self, path: &String) -> Int ! alloc
             cur = json_get(&self.d, cur, seg)
         else
             cur = 0 - 1
-        j = j + 1
     cur
 
 fn view_is_quoted(s: &String) -> Int
@@ -157,45 +154,44 @@ fn view_br(s: &String) -> String ! alloc
 
 # Aplica un filtro. Devuelve el texto resultante; el escape lo decide el llamador.
 method TplEnv.filter(&self, name: &String, arg: &String, cur: String) -> String ! alloc
-    if str_eq(name, &"upcase") != 0
-        out = bytes_new(str_len(&cur) + 1)
-        i = 0
-        while i < str_len(&cur)
-            c = str_char(&cur, i)
-            if c >= 97
-                if c <= 122
-                    c = c - 32
-            x = bytes_set_u8(out, i, c)
-            i = i + 1
-        return bytes_to_str(bytes_view(out, 0, str_len(&cur)))
-    if str_eq(name, &"downcase") != 0
-        return sk_lower(&cur)
-    if str_eq(name, &"capitalize") != 0
-        return str_capitalize(&cur)
-    if str_eq(name, &"length") != 0
-        return int_to_str(str_len(&cur))
-    if str_eq(name, &"truncate") != 0
-        return view_truncate(&cur, sk_parse_int(arg))
-    if str_eq(name, &"default") != 0
-        if str_len(&cur) == 0
-            return self.value(arg)
-        return cur
-    if str_eq(name, &"url_encode") != 0
-        return url_encode(&cur)
-    if str_eq(name, &"json") != 0
-        return json_quote(&cur)
-    if str_eq(name, &"br") != 0
-        return view_br(&html_escape(&cur))
-    cur
+    match name
+        "upcase" =>
+            n = str_len(&cur)
+            out = bytes_new(n + 1)
+            for i in 0..n
+                c = str_char(&cur, i)
+                if c >= 97
+                    if c <= 122
+                        c = c - 32
+                x = bytes_set_u8(out, i, c)
+            bytes_to_str(bytes_view(out, 0, n))
+        "downcase" =>
+            sk_lower(&cur)
+        "capitalize" =>
+            str_capitalize(&cur)
+        "length" =>
+            int_to_str(str_len(&cur))
+        "truncate" =>
+            view_truncate(&cur, sk_parse_int(arg))
+        "default" =>
+            if str_len(&cur) == 0
+                return self.value(arg)
+            cur
+        "url_encode" =>
+            url_encode(&cur)
+        "json" =>
+            json_quote(&cur)
+        "br" =>
+            view_br(&html_escape(&cur))
+        _ =>
+            cur
 
 # Evalúa `expr | f1 | f2:arg`. `raw_out` indica si ya está marcado como seguro (filtros br/raw).
 method TplEnv.expr(&self, e: &String, raw: Int) -> String ! alloc
     parts = sk_split_char(e, 124)
     cur = self.value(parts.get(0))
     safe = raw
-    n = parts.len()
-    i = 1
-    while i < n
+    for i in 1..parts.len()
         f = sk_trim(parts.get(i))
         arg = ""
         c = sk_index_of(&f, &":")
@@ -210,7 +206,6 @@ method TplEnv.expr(&self, e: &String, raw: Int) -> String ! alloc
             safe = 1
         else
             cur = self.filter(&name, &arg, cur)
-        i = i + 1
     if safe != 0
         return cur
     html_escape(&cur)
@@ -278,26 +273,29 @@ fn tpl_scan_block(tpl: &String, from: Int) -> List[Int] ! alloc
         if e < 0
             return res
         w = tag_word(&str_slice(tpl, s + 2, e))
-        if str_eq(&w, &"if") != 0
-            depth = depth + 1
-        elsif str_eq(&w, &"unless") != 0
-            depth = depth + 1
-        elsif str_eq(&w, &"each") != 0
-            depth = depth + 1
-        elsif str_eq(&w, &"end") != 0
-            depth = depth - 1
-            if depth == 0
-                res.set(0, s)
-                res.set(1, e + 2)
-                return res
-        elsif str_eq(&w, &"else") != 0
-            if depth == 1
-                res.push(s)
-                res.set(2, res.get(2) + 1)
-        elsif str_eq(&w, &"elsif") != 0
-            if depth == 1
-                res.push(s)
-                res.set(2, res.get(2) + 1)
+        match w
+            "if" =>
+                depth = depth + 1
+            "unless" =>
+                depth = depth + 1
+            "each" =>
+                depth = depth + 1
+            "end" =>
+                depth = depth - 1
+                if depth == 0
+                    res.set(0, s)
+                    res.set(1, e + 2)
+                    return res
+            "else" =>
+                if depth == 1
+                    res.push(s)
+                    res.set(2, res.get(2) + 1)
+            "elsif" =>
+                if depth == 1
+                    res.push(s)
+                    res.set(2, res.get(2) + 1)
+            _ =>
+                ()
         pos = e + 2
     res
 
@@ -316,7 +314,7 @@ method TplEnv.load_partial(&self, name: &String) -> String ! io, alloc
         path = self.views_dir + "/_" + name + ".html.tpl"
     if fsx_is_file(&path) == 0
         return "<!-- missing partial " + html_escape(name) + " -->"
-    fsx_read_text(&path)
+    sw_read_text(&path)
 
 # Renderiza tpl[from, to).
 method TplEnv.render_range(&mut self, tpl: &String, from: Int, stop: Int) -> String ! io, alloc
@@ -375,25 +373,26 @@ method TplEnv.render_range(&mut self, tpl: &String, from: Int, stop: Int) -> Str
                     w = tag_word(&body)
                     rest = tag_rest(&body)
                     after = e + 2
-                    if str_eq(&w, &"render") != 0
-                        if self.depth < 8
-                            name = self.value(&rest)
-                            sub = self.load_partial(&name)
-                            self.depth = self.depth + 1
-                            out = out + self.render_range(&sub, 0, str_len(&sub))
-                            self.depth = self.depth - 1
-                        pos = after
-                    elsif str_eq(&w, &"if") != 0
-                        out = out + self.render_if(tpl, &rest, after, 0)
-                        pos = tpl_block_after(tpl, after)
-                    elsif str_eq(&w, &"unless") != 0
-                        out = out + self.render_if(tpl, &rest, after, 1)
-                        pos = tpl_block_after(tpl, after)
-                    elsif str_eq(&w, &"each") != 0
-                        out = out + self.render_each(tpl, &rest, after)
-                        pos = tpl_block_after(tpl, after)
-                    else
-                        pos = after
+                    match w
+                        "render" =>
+                            if self.depth < 8
+                                name = self.value(&rest)
+                                sub = self.load_partial(&name)
+                                self.depth = self.depth + 1
+                                out = out + self.render_range(&sub, 0, str_len(&sub))
+                                self.depth = self.depth - 1
+                            pos = after
+                        "if" =>
+                            out = out + self.render_if(tpl, &rest, after, 0)
+                            pos = tpl_block_after(tpl, after)
+                        "unless" =>
+                            out = out + self.render_if(tpl, &rest, after, 1)
+                            pos = tpl_block_after(tpl, after)
+                        "each" =>
+                            out = out + self.render_each(tpl, &rest, after)
+                            pos = tpl_block_after(tpl, after)
+                        _ =>
+                            pos = after
             else
                 out = out + str_slice(tpl, pos, a + 1)
                 pos = a + 1
@@ -417,8 +416,7 @@ method TplEnv.render_if(&mut self, tpl: &String, cond: &String, from: Int, inver
     if invert != 0
         ok = sw_not(ok)
     seg_start = from
-    i = 0
-    while i <= nb
+    for i in 0..nb + 1
         seg_end = endp
         if i < nb
             seg_end = sc.get(3 + i)
@@ -433,7 +431,6 @@ method TplEnv.render_if(&mut self, tpl: &String, cond: &String, from: Int, inver
                 ok = 1
             else
                 ok = self.cond(&tag_rest(&tbody))
-        i = i + 1
     ""
 
 # `each lista as nombre`
@@ -460,14 +457,12 @@ method TplEnv.render_each(&mut self, tpl: &String, rest: &String, from: Int) -> 
     self.names.push(var)
     self.nodes.push(node)
     self.idxs.push(0)
-    i = 0
     child = json_first(&self.d, node)
-    while i < cnt
+    for i in 0..cnt
         self.nodes.set(slot, child)
         self.idxs.set(slot, i)
         out = out + self.render_range(tpl, from, endp)
         child = json_next(&self.d, child)
-        i = i + 1
     x = self.names.pop()
     y = self.nodes.pop()
     z = self.idxs.pop()
@@ -485,7 +480,7 @@ fn view_render_file(name: &String, ctx_json: &String, yield_body: String, views_
     path = views_dir + "/" + name + ".html.tpl"
     if fsx_is_file(&path) == 0
         return "<h1>Missing template</h1><p>" + html_escape(&path) + "</p>"
-    view_render_string(&fsx_read_text(&path), ctx_json, yield_body, views_dir)
+    view_render_string(&sw_read_text(&path), ctx_json, yield_body, views_dir)
 
 # Vista dentro de un layout: layouts/<layout>.html.tpl con {{{ yield }}}. layout "" = sin layout.
 fn view_render(name: &String, layout: &String, ctx_json: &String, views_dir: &String) -> String ! io, alloc

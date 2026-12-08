@@ -1,7 +1,8 @@
 # seawater
 
 Framework de aplicaciones web al estilo Ruby on Rails, escrito en [sal](../sal). Convención sobre configuración:
-rutas, controladores, vistas, modelos sobre PostgreSQL ([pgsal](../pgsal)), migraciones, sesión firmada, flash y CSRF.
+rutas, controladores, vistas, modelos sobre [questdb-rust](../questdb-rust) por PostgreSQL Wire ([pgsal](../pgsal)),
+migraciones, sesión firmada, flash y CSRF.
 
 ```text
 miapp/
@@ -23,8 +24,9 @@ miapp/
 | `response.sal` | `Response.html/text/json/redirect/not_found/with_status…`, `.set_cookie`, `.wire` |
 | `controller.sal` | `Ctx` (init `Ctx.new`): `.render .param .permit .flash_set .session_set .action_is .wants_json`; la base va aparte (`db: &mut Db`) |
 | `view.sal` | plantillas `{{ x }}`, `{{{ raw }}}`, `{% if/elsif/else/unless/each/render %}`, filtros, layouts |
-| `model.sal` | protocolo `Model` (con `Reflect`) para modelos tipados, `model_all/find/create/update/delete/where`, `db_json_*` (Postgres devuelve JSON con `to_jsonb`), validaciones (`validate_rules`) |
+| `model.sal` | protocolo `Model` (con `Reflect`) para modelos tipados, `model_all/find/create/update/delete/where`, `db_json_*` (el servidor PGWire devuelve JSON con `to_jsonb`), validaciones (`validate_rules`) |
 | `record.sal` | ORM dinámico: `Query.from(t).where(..).order(..).limit(..).all(db)` y `Record` (`find`, `save`, `changed`, `validates`, `has_many`, `belongs_to`) |
+| `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/raw`, `Arel.and/or/not/all/any`, se añaden con `Query.where_arel` |
 | `migrate.sal` | `db_migrate`, `db_rollback` con `schema_migrations` |
 | `session.sal` | cookie firmada HMAC-SHA-256, flash, token CSRF |
 | `app.sal` / `server.sal` | pipeline (404/405, estáticos, CSRF, log) y servidor `sw_run()` |
@@ -41,11 +43,16 @@ de la región queda en estado persistente.
 
 ```bash
 cd examples/blog
-docker compose up -d --wait
-export DATABASE_URL=postgres://blog:blog@127.0.0.1:55433/blog_development
+docker compose up -d --wait          # construye y arranca questdb-rust (PGWire en :55433)
+export DATABASE_URL=questdb://admin:quest@127.0.0.1:55433/qdb
 sal install && sal run tasks/migrate.sal
 sal build main.sal -o target/app && PORT=3000 target/app     # http://127.0.0.1:3000/posts
 ```
+
+El compose usa el `Dockerfile` de `questdb-rust` (por defecto `../../../questdb-rust`; cámbialo con
+`QUESTDB_RUST_DIR`). Expone PGWire en `127.0.0.1:55433` y la API HTTP en `127.0.0.1:55434`; los datos
+viven en el volumen `questdb-data`. Se puede usar cualquier `DATABASE_URL` con esquema propio (`questdb://`,
+`postgres://`…): solo se leen host, puerto, usuario, clave y base.
 
 `bin/seawater new miapp` crea una app mínima; también `server`, `migrate`, `rollback`, `test` y generadores:
 
@@ -58,10 +65,11 @@ seawater generate model|controller ...
 ## Convenciones y límites
 
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater` (el resolutor de sal usa la raíz).
-- sal no tiene valores de función: el despacho `controlador#acción` es el `if` de `app_dispatch`.
+  `pgsal` es el cliente PostgreSQL Wire; el servidor es `questdb-rust` (puerto `8812` por defecto).
+- sal no tiene valores de función: el despacho `controlador#acción` es un `match` en `app_dispatch` (las apps antiguas usan `if c.controller_is(...)`).
 - Cada petición va en un hilo nuevo: `sw_serve` acepta hasta `SEAWATER_CONCURRENCY` conexiones (8 por
   defecto), lanza un hilo por cada una y los une al acabar la tanda. Cada hilo abre su propia conexión a
-  Postgres al primer uso y la cierra al terminar la petición.
+  QuestDB al primer uso y la cierra al terminar la petición.
 - Escucha en 127.0.0.1 (limitación de `tcp_listen`): usa un proxy inverso.
   Un `panic` aborta el proceso; `seawater server` lo reinicia.
 - En producción exige `SECRET_KEY_BASE`.
@@ -69,9 +77,11 @@ seawater generate model|controller ...
 
 ## Tests
 
-`sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`; para el compilador de `test_instrument.sal` se puede fijar `SAL_BIN`.
+`sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline, generadores). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`; para el compilador de `test_instrument.sal` se puede fijar `SAL_BIN`.
 
 `test_instrument.sal` compila `tests/sal/fixtures/leak_app` con `--instrument`, ejecuta 20 peticiones completas y falla si aparece cualquier evento (`LEAK`, `OOB`…) o queda memoria viva (usa `SAL_INSTRUMENT_STRICT=1`).
+
+`test_generator.sal` crea apps temporales con `bin/seawater new` y `generate scaffold`/`controller`, comprueba que el despacho usa `match` (y que en un `app_dispatch` antiguo con `if` se inserta una rama `if`) y compila el resultado con el compilador actual (`SAL_BIN`).
 
 ## Modelos tipados (`Model`)
 
@@ -113,6 +123,8 @@ otros.
 
 ```sal
 posts = Query.from("posts").where(&"published", &"true").order(&"id DESC").page(1, 20).with_many(&"comments", &"post_id", &"comments").all(&mut db)
+pub = Arel.eq(&"published", &"true")
+Query.from(&"posts").where_arel(&Arel.and(&pub, &Arel.gt(&"views", &"100"))).count(&mut db)
 p = Record.build(&"posts", &c.permit(&"post", &"title,body"))
 x = p.validates(&"title:presence,length=3..80;slug:unique")
 if p.save(&mut db) == 0
@@ -122,4 +134,6 @@ x = p.set(&"title", "Nuevo")   # p.changed(); save hace UPDATE solo de lo cambia
 ```
 
 Sin herencia ni funciones como valores no hay callbacks automáticos: llama a tus hooks antes de `save`.
+Los valores de `Query`/`Record` se escriben como literales del tipo de su columna (`information_schema`):
+booleanos `TRUE`/`FALSE`, números sin comillas y texto entrecomillado.
 Demostración completa: `examples/blog/tasks/record_demo.sal`.

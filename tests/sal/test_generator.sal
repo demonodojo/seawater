@@ -1,0 +1,14 @@
+# Integra en `sal test` la comprobación de los generadores de bin/seawater. El trabajo pesado
+# (crear apps temporales, generar y compilar) vive en generator_check.sh.
+import "io/process.sal"
+import "io/io.sal"
+import "salkit/strbuf.sal"
+
+fn main() -> Int ! io, alloc
+    out = spawn_capture_stdout(&"bash", &"tests/sal/generator_check.sh")
+    if sk_starts_with(&out, &"ok") != 0
+        0
+    else
+        msg = "FAIL test_generator: " + out
+        x = Fd.new(2).write_str(&msg)
+        1

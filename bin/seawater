@@ -42,9 +42,12 @@ fn app_routes() -> Routes ! alloc
     r
 
 fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.controller_is(&"pages") != 0
-        return pages_dispatch(c, db)
-    # seawater:dispatch
+    match &c.controller
+        "pages" =>
+            return pages_dispatch(c, db)
+        # seawater:dispatch
+        _ =>
+            ()
     Response.not_found()
 SAL
     cat > app/controllers/pages_controller.sal <<'SAL'
@@ -54,8 +57,11 @@ fn pages_home(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     c.render(&"pages/home", &"{\"title\":\"Bienvenido\"}")
 
 fn pages_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.action_is(&"home") != 0
-        return pages_home(c, db)
+    match &c.action
+        "home" =>
+            return pages_home(c, db)
+        _ =>
+            ()
     Response.not_found()
 SAL
     printf '<!doctype html>\n<html><head><meta charset="utf-8"><title>{{ title }}</title></head>\n<body>{{{ yield }}}</body></html>\n' > app/views/layouts/application.html.tpl
@@ -77,9 +83,9 @@ SAL
     case "$kind" in
       controller)
         mkdir -p app/views/$n
-        printf 'import "seawater/controller.sal"\n\nfn %s_index(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    c.render(&"%s/index", &"{}")\n\nfn %s_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    if c.action_is(&"index") != 0\n        return %s_index(c, db)\n    Response.not_found()\n' "$n" "$n" "$n" "$n" > app/controllers/${n}_controller.sal
+        printf 'import "seawater/controller.sal"\n\nfn %s_index(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    c.render(&"%s/index", &"{}")\n\nfn %s_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    match &c.action\n        "index" =>\n            return %s_index(c, db)\n        _ =>\n            ()\n    Response.not_found()\n' "$n" "$n" "$n" "$n" > app/controllers/${n}_controller.sal
         printf '<h1>%s#index</h1>\n' "$n" > app/views/$n/index.html.tpl
-        echo "Añade en config/routes.sal: el import, r.get(&\"/$n\", &\"$n#index\") y una rama controller_is(&\"$n\") en app_dispatch." ;;
+        echo "Añade en config/routes.sal: el import, r.get(&\"/$n\", &\"$n#index\") y una rama de $n en app_dispatch (match &c.controller)." ;;
       scaffold)
         shift 2 || true
         T=${n}s; M=$n; C=${n^}
@@ -166,20 +172,23 @@ fn ${T}_destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     Response.redirect(&"/$T")
 
 fn ${T}_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.action_is(&"index") != 0
-        return ${T}_index(c, db)
-    if c.action_is(&"show") != 0
-        return ${T}_show(c, db)
-    if c.action_is(&"new") != 0
-        return ${T}_new(c, db)
-    if c.action_is(&"create") != 0
-        return ${T}_create(c, db)
-    if c.action_is(&"edit") != 0
-        return ${T}_edit(c, db)
-    if c.action_is(&"update") != 0
-        return ${T}_update(c, db)
-    if c.action_is(&"destroy") != 0
-        return ${T}_destroy(c, db)
+    match &c.action
+        "index" =>
+            return ${T}_index(c, db)
+        "show" =>
+            return ${T}_show(c, db)
+        "new" =>
+            return ${T}_new(c, db)
+        "create" =>
+            return ${T}_create(c, db)
+        "edit" =>
+            return ${T}_edit(c, db)
+        "update" =>
+            return ${T}_update(c, db)
+        "destroy" =>
+            return ${T}_destroy(c, db)
+        _ =>
+            ()
     Response.not_found()
 SAL
         cat > app/views/$T/index.html.tpl <<TPL
@@ -213,7 +222,11 @@ TPL
         if grep -q "seawater:routes" config/routes.sal; then
           sed -i "/# seawater:imports/i import \"app/controllers/${T}_controller.sal\"" config/routes.sal
           sed -i "/# seawater:routes/i\    x = r.resources(&\"$T\")" config/routes.sal
-          sed -i "/# seawater:dispatch/i\    if c.controller_is(&\"$T\") != 0\n        return ${T}_dispatch(c, db)" config/routes.sal
+          if grep -q 'match &c.controller' config/routes.sal; then
+            sed -i "/# seawater:dispatch/i\\        \"$T\" =>\n            return ${T}_dispatch(c, db)" config/routes.sal
+          else
+            sed -i "/# seawater:dispatch/i\    if c.controller_is(&\"$T\") != 0\n        return ${T}_dispatch(c, db)" config/routes.sal
+          fi
           echo "scaffold $C listo y registrado en config/routes.sal. Ejecuta: seawater migrate"
         else
           echo "scaffold $C creado. Faltan en config/routes.sal: import, r.resources(&\"$T\") y la rama de ${T}_dispatch"

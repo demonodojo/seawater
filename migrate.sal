@@ -27,9 +27,9 @@ fn migrate_is_up(file: &String) -> Int
     1
 
 fn migrate_applied(db: &mut Db, version: &String) -> Int ! io, alloc
-    ps = sk_sl_new()
-    x = sk_sl_push(&mut ps, version.clone())
-    if str_len(db_scalar_p(db, &"SELECT 1 FROM schema_migrations WHERE version = $1", &ps)) > 0
+    # La versión se incrusta escapada: en QuestDB una columna PRIMARY KEY (symbol) no compara
+    # contra un parámetro de texto.
+    if str_len(db_scalar_p(db, &("SELECT 1 FROM schema_migrations WHERE version = " + pg_quote(version)), &List.new[String]())) > 0
         return 1
     0
 
@@ -40,16 +40,13 @@ fn db_migrate(db: &mut Db, dir: &String) -> Int ! io, alloc
         x = db_set_error(db, e)
         return 0 - 1
     files = fsx_list_dir(dir)
-    n = files.len()
     count = 0
-    i = 0
-    while i < n
-        file = files.get(i)
+    for file in &files
         if migrate_is_up(file) != 0
             ver = migrate_version(file)
             if str_len(ver) > 0
                 if migrate_applied(db, &ver) == 0
-                    sql = fsx_read_text(&(dir + "/" + file))
+                    sql = sw_read_text(&(dir + "/" + file))
                     ps = sk_sl_new()
                     x = sk_sl_push(&mut ps, ver.clone())
                     err = db_exec(db, &("BEGIN;" + sql + ";INSERT INTO schema_migrations (version) VALUES (" + pg_quote(&ver) + ");COMMIT"))
@@ -58,7 +55,6 @@ fn db_migrate(db: &mut Db, dir: &String) -> Int ! io, alloc
                         x2 = db_set_error(db, file + ": " + err)
                         return 0 - 1
                     count = count + 1
-        i = i + 1
     count
 
 # Deshace la última migración aplicada usando su .down.sql. Devuelve 1 si la deshizo, 0 si no había, -1 error.
@@ -71,19 +67,15 @@ fn db_rollback(db: &mut Db, dir: &String) -> Int ! io, alloc
     if str_len(ver) == 0
         return 0
     files = fsx_list_dir(dir)
-    n = files.len()
-    i = 0
-    while i < n
-        file = files.get(i)
+    for file in &files
         if sk_ends_with(file, &".down.sql") != 0
             if str_eq(&migrate_version(file), &ver) != 0
-                sql = fsx_read_text(&(dir + "/" + file))
+                sql = sw_read_text(&(dir + "/" + file))
                 err = db_exec(db, &("BEGIN;" + sql + ";DELETE FROM schema_migrations WHERE version = " + pg_quote(&ver) + ";COMMIT"))
                 if str_len(err) > 0
                     y = db_exec(db, &"ROLLBACK")
                     x2 = db_set_error(db, file + ": " + err)
                     return 0 - 1
                 return 1
-        i = i + 1
     x3 = db_set_error(db, "no hay .down.sql para la versión " + ver)
     0 - 1

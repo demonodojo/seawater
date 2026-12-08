@@ -56,7 +56,7 @@ Si el parcial no existe, la salida incluye `<!-- missing partial ... -->` (no es
 c.render(&"posts/index", &("{\"posts\":" + rows + "}"))
 ```
 
-- `rows`/`rec.to_json()` ya son JSON de Postgres (`to_jsonb`), así que los tipos se conservan.
+- `rows`/`rec.to_json()` ya son JSON del servidor PGWire (`to_jsonb`), así que los tipos se conservan.
 - Construye objetos con `jb_kv`, `jb_obj`, `jb_join` y `json_quote` de `salkit/json.sal`; `kv_to_json`
   convierte un `Kv` (por ejemplo `errors`) en objeto. Evita concatenar comillas a mano.
 - Claves: usa nombres simples (`posts`, `post`, `errors`, `form_action`); se resuelven por ruta con

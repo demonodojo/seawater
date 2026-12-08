@@ -1,7 +1,7 @@
 ---
 name: seawater-app
-description: Crea, genera, arranca y verifica aplicaciones web seawater (framework sal tipo Rails con PostgreSQL). Úsala al iniciar un proyecto seawater, añadir un recurso con los generadores, aplicar migraciones, levantar el servidor o diagnosticar por qué la app no compila o no responde.
-compatibility: Requiere el compilador sal actual (sal/target/debug/sal), bash, y Docker o un PostgreSQL accesible para las apps con base de datos.
+description: Crea, genera, arranca y verifica aplicaciones web seawater (framework sal tipo Rails con QuestDB). Úsala al iniciar un proyecto seawater, añadir un recurso con los generadores, aplicar migraciones, levantar el servidor o diagnosticar por qué la app no compila o no responde.
+compatibility: Requiere el compilador sal actual (sal/target/debug/sal), bash, y Docker o un QuestDB compatible con PostgreSQL Wire para las apps con base de datos.
 ---
 
 # Crear y operar una app seawater
@@ -50,7 +50,8 @@ bin/seawater generate model|controller <nombre> [campo:tipo ...]
 Tipos: `string`, `text`, `integer`, `boolean`, `float`. `scaffold` crea modelo, migración, controlador,
 vistas y registra las rutas insertando líneas **antes** de los marcadores `# seawater:*` de
 `config/routes.sal`. Si alguien borró esos marcadores, el script lo avisa: añade a mano el `import`, el
-`router_resources(r, "<tabla>")` y la rama `controller_is` en `app_dispatch`.
+`router_resources(r, "<tabla>")` y la rama del controlador en `app_dispatch` (`match &c.controller` o
+`if c.controller_is(&"<tabla>") != 0`, como el resto del fichero).
 
 Tras un scaffold:
 
@@ -61,13 +62,13 @@ bin/seawater server 3000
 
 ## Base de datos
 
-`DATABASE_URL=postgres://usuario:clave@host:puerto/bd` o `DB_HOST`/`DB_PORT`/`DB_USER`/
-`DB_PASSWORD`/`DB_NAME`. Para el ejemplo incluido:
+`DATABASE_URL=questdb://usuario:clave@host:puerto/bd` o `DB_HOST`/`DB_PORT`/`DB_USER`/
+`DB_PASSWORD`/`DB_NAME` (por defecto `127.0.0.1:8812`). Para el ejemplo incluido:
 
 ```bash
 cd examples/blog
-docker compose up -d --wait
-export DATABASE_URL=postgres://blog:blog@127.0.0.1:55433/blog_development
+docker compose up -d --wait          # questdb-rust con PGWire en 127.0.0.1:55433
+export DATABASE_URL=questdb://admin:quest@127.0.0.1:55433/qdb
 bin/seawater migrate      # o: sal run tasks/migrate.sal
 bin/seawater rollback
 ```

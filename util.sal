@@ -10,6 +10,7 @@
 # este módulo no debe definir otro `Option` ni otro `Result`.
 
 import "io/io.sal"
+import "salkit/fsx.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
 import "reflect/reflect.sal"
@@ -66,22 +67,16 @@ method Kv.keys(&self) -> List[String] ! alloc
 # Copia las entradas de `other` (las de esta clave se reemplazan).
 method Kv.merge(&mut self, other: &Kv) -> Int ! alloc
     ks = other.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
+    for k in &ks
         x = self.set(k, other.get(k))
-        i = i + 1
-    n
+    ks.len()
 
 method Kv.clear(&mut self) -> Int ! alloc
     ks = self.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        x = self.remove(ks.get(i))
-        i = i + 1
-    n
+    for k in &ks
+        x = self.remove(k)
+    ks.len()
+
 
 # ---------------------------------------------------------------- URL
 
@@ -192,10 +187,7 @@ fn parse_query(q: &String) -> Kv ! alloc
     if str_len(q) == 0
         return kv
     parts = sk_split_char(q, 38)
-    n = parts.len()
-    i = 0
-    while i < n
-        p = parts.get(i)
+    for p in &parts
         e = sk_index_of(p, &"=")
         if e >= 0
             k = url_decode(&str_slice(p, 0, e))
@@ -204,7 +196,6 @@ fn parse_query(q: &String) -> Kv ! alloc
         elsif str_len(p) > 0
             k = url_decode(p)
             x = kv.set(&k, "")
-        i = i + 1
     kv
 
 # ---------------------------------------------------------------- HTML
@@ -235,14 +226,20 @@ fn html_escape(s: &String) -> String ! alloc
 
 # ---------------------------------------------------------------- varios
 
+# Texto completo de un fichero, o "" si no existe. Usa el builtin `read_file` (devuelve un String
+# propio); `fsx_read_text` devuelve una vista que puede liberarse antes de la copia y aparece como
+# bytes basura al inicio.
+fn sw_read_text(path: &String) -> String ! io, alloc
+    if fsx_is_file(path) == 0
+        return ""
+    read_file(path)
+
 fn bytes_hex(b: &Bytes, n: Int) -> String ! alloc
     out = bytes_new(n * 2 + 1)
-    i = 0
-    while i < n
+    for i in 0..n
         v = bytes_get_u8(b, i)
         x = bytes_set_u8(out, i * 2, sw_hexc(v / 16))
         x = bytes_set_u8(out, i * 2 + 1, sw_hexc(v % 16))
-        i = i + 1
     bytes_to_str(bytes_view(out, 0, n * 2))
 
 fn str_to_bytes(s: &String) -> Bytes ! alloc
@@ -255,11 +252,8 @@ fn sw_secure_eq(a: &String, b: &String) -> Int
     if str_len(a) != str_len(b)
         return 0
     acc = 0
-    i = 0
-    n = str_len(a)
-    while i < n
+    for i in 0..str_len(a)
         acc = acc | (str_char(a, i) ^ str_char(b, i))
-        i = i + 1
     if acc == 0
         1
     else

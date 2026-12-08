@@ -1,6 +1,6 @@
-# seawater/model.sal — acceso a PostgreSQL y "ActiveRecord ligero" sin esquema.
+# seawater/model.sal — acceso a QuestDB (PGWire) y "ActiveRecord ligero" sin esquema.
 #
-# Las filas se devuelven como JSON (lo calcula Postgres con to_jsonb), de modo que se pasan tal cual
+# Las filas se devuelven como JSON (lo calcula el servidor con to_jsonb), de modo que se pasan tal cual
 # al contexto de las plantillas y conservan sus tipos (números, booleanos, null).
 #
 #   db = Db.new()                      # una vez por proceso; reconecta solo si se cae
@@ -11,9 +11,11 @@
 #   n    = model_delete(&mut db, "posts", 7)
 #   rows = db_json_all_p(&mut db, "SELECT * FROM posts WHERE user_id = $1", &ps)
 #
-# Los nombres de tabla y columna se validan ([a-z0-9_]); los valores siempre van como parámetros ($n).
-# Conexión por variables de entorno: DATABASE_URL (postgres://usuario:clave@host:puerto/bd) o
-# DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME.
+# Los nombres de tabla y columna se validan ([a-z0-9_]); cada valor se escribe como un literal del tipo
+# real de su columna (information_schema): TRUE/FALSE, número sin comillas o texto entrecomillado.
+# Conexión por variables de entorno: DATABASE_URL (questdb://usuario:clave@host:puerto/bd) o
+# DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME. Por defecto habla PGWire con questdb-rust en
+# 127.0.0.1:8812 (el servidor ignora usuario, clave y nombre de base).
 
 import "util.sal"
 import "io/env.sal"
@@ -60,7 +62,7 @@ fn env_or(name: &String, dflt: &String) -> String ! io, alloc
         return dflt.clone()
     v
 
-# postgres://user:pass@host:port/db  ->  kv(user, password, host, port, db). kv vacío si no hay URL.
+# esquema://user:pass@host:port/db  ->  kv(user, password, host, port, db). kv vacío si no hay URL.
 fn db_parse_url(url: &String) -> Kv ! alloc
     kv = Kv.new()
     p = sk_index_of(url, &"://")
@@ -111,10 +113,10 @@ fn db_parse_url(url: &String) -> Kv ! alloc
 fn db_connect_env() -> PgConn ! io, alloc
     u = db_parse_url(&getenv("DATABASE_URL"))
     host = u.get_or(&"host", &env_or(&"DB_HOST", &"127.0.0.1"))
-    port = sk_parse_int(&u.get_or(&"port", &env_or(&"DB_PORT", &"5432")))
-    user = u.get_or(&"user", &env_or(&"DB_USER", &"postgres"))
-    pass = u.get_or(&"password", &env_or(&"DB_PASSWORD", &"postgres"))
-    name = u.get_or(&"db", &env_or(&"DB_NAME", &"postgres"))
+    port = sk_parse_int(&u.get_or(&"port", &env_or(&"DB_PORT", &"8812")))
+    user = u.get_or(&"user", &env_or(&"DB_USER", &"admin"))
+    pass = u.get_or(&"password", &env_or(&"DB_PASSWORD", &"quest"))
+    name = u.get_or(&"db", &env_or(&"DB_NAME", &"qdb"))
     pg_connect(&host, port, &user, &pass, &name)
 
 # Garantiza una conexión viva. 1 = lista, 0 = no hay base de datos (el motivo en db_last_error).
@@ -214,8 +216,7 @@ fn sw_ident_ok(s: &String) -> Int
     n = str_len(s)
     if n == 0
         return 0
-    i = 0
-    while i < n
+    for i in 0..n
         c = str_char(s, i)
         ok = 0
         if c >= 97
@@ -228,7 +229,6 @@ fn sw_ident_ok(s: &String) -> Int
             ok = 1
         if ok == 0
             return 0
-        i = i + 1
     1
 
 fn sw_ident(s: &String) -> String ! alloc
@@ -236,15 +236,160 @@ fn sw_ident(s: &String) -> String ! alloc
         return "\"invalid_identifier\""
     "\"" + s + "\""
 
+# SQL ya compilado: el texto con literales tipados y los parámetros que no se pudieron tipar
+# (los de `where_raw`, que el usuario escribe a mano).
+struct Bound
+    sql: String
+    params: List[String]
+
+fn sw_type_is_text(t: &String) -> Int
+    if str_eq(t, &"text") != 0
+        return 1
+    if str_eq(t, &"character varying") != 0
+        return 1
+    if str_eq(t, &"character") != 0
+        return 1
+    if str_eq(t, &"varchar") != 0
+        return 1
+    if str_eq(t, &"char") != 0
+        return 1
+    if str_eq(t, &"string") != 0
+        return 1
+    0
+
+fn sw_type_is_bool(t: &String) -> Int
+    if str_eq(t, &"boolean") != 0
+        return 1
+    if str_eq(t, &"bool") != 0
+        return 1
+    0
+
+fn sw_type_is_num(t: &String) -> Int
+    if str_eq(t, &"smallint") != 0
+        return 1
+    if str_eq(t, &"integer") != 0
+        return 1
+    if str_eq(t, &"bigint") != 0
+        return 1
+    if str_eq(t, &"numeric") != 0
+        return 1
+    if str_eq(t, &"decimal") != 0
+        return 1
+    if str_eq(t, &"real") != 0
+        return 1
+    if str_eq(t, &"double precision") != 0
+        return 1
+    if str_eq(t, &"float") != 0
+        return 1
+    0
+
+# Literal SQL para un valor según el tipo de su columna: booleanos como TRUE/FALSE, números sin
+# comillas y el resto entre comillas (con `'` escapada). Un valor vacío en una columna no textual
+# o que no es un número válido se envía como NULL.
+fn sw_sql_literal(ty: &String, v: &String) -> String ! alloc
+    if str_len(v) == 0
+        if sw_type_is_text(ty) != 0
+            return "''"
+        return "NULL"
+    if sw_type_is_bool(ty) != 0
+        if sw_truthy(v)
+            return "TRUE"
+        return "FALSE"
+    if sw_type_is_num(ty) != 0
+        if sw_is_number(v) != 0
+            return v.clone()
+        return "NULL"
+    pg_quote(v)
+
+# Sustituye cada `$n` por el literal del tipo de su columna (`cols[n-1]`); los que no tienen
+# columna (where_raw) se conservan parametrizados y se renumera. No toca los `$` dentro de
+# cadenas ni identificadores entrecomillados.
+fn sw_bind_sql(sql: &String, ps: &List[String], cols: &List[String], schema: &Kv) -> Bound ! alloc
+    out = ""
+    kept = List.new[String]()
+    n = str_len(sql)
+    i = 0
+    quote = 0
+    while i < n
+        c = str_char(sql, i)
+        if quote == 39
+            out = out + String.from_char(c)
+            i = i + 1
+            if c == 39
+                if i < n
+                    if str_char(sql, i) == 39
+                        out = out + "'"
+                        i = i + 1
+                    else
+                        quote = 0
+                else
+                    quote = 0
+        elsif quote == 34
+            out = out + String.from_char(c)
+            i = i + 1
+            if c == 34
+                if i < n
+                    if str_char(sql, i) == 34
+                        out = out + "\""
+                        i = i + 1
+                    else
+                        quote = 0
+                else
+                    quote = 0
+        else
+            if c == 39
+                quote = 39
+                out = out + "'"
+                i = i + 1
+            elsif c == 34
+                quote = 34
+                out = out + "\""
+                i = i + 1
+            elsif c == 36
+                j = i + 1
+                idx = 0
+                digits = 0
+                while j < n
+                    d = str_char(sql, j)
+                    if d >= 48 && d <= 57
+                        idx = idx * 10 + (d - 48)
+                        digits = digits + 1
+                        j = j + 1
+                    else
+                        break
+                typed = 0
+                if digits > 0
+                    if idx >= 1 && idx <= ps.len()
+                        if idx - 1 < cols.len()
+                            if str_len(cols.get(idx - 1)) > 0
+                                typed = 1
+                if typed != 0
+                    v = ps.get(idx - 1)
+                    if pg_param_is_null(v) != 0
+                        out = out + "NULL"
+                    else
+                        out = out + sw_sql_literal(&schema.get(cols.get(idx - 1)), v)
+                elsif digits > 0
+                    if idx >= 1 && idx <= ps.len()
+                        kept.push(ps.get(idx - 1).clone())
+                        out = out + "$" + int_to_str(kept.len())
+                    else
+                        out = out + str_slice(sql, i, j)
+                else
+                    out = out + "$"
+                i = j
+            else
+                out = out + String.from_char(c)
+                i = i + 1
+    Bound(out, kept)
+
 # ORDER BY seguro: "id DESC" / "title" / "" (sin orden). Solo [a-z0-9_] y ASC/DESC opcionales, separados por comas.
 fn sw_order_clause(order: &String) -> String ! alloc
     if str_len(order) == 0
         return ""
     parts = sk_split_char(order, 44)
     out = ""
-    n = parts.len()
-    i = 0
-    while i < n
+    for i in 0..parts.len()
         t = sk_trim(parts.get(i))
         sp = sk_index_of(&t, &" ")
         col = t.clone()
@@ -269,84 +414,71 @@ fn model_all(db: &mut Db, table: &String, order: &String) -> String ! io, alloc
     db_json_all(db, &("SELECT * FROM " + sw_ident(table) + sw_order_clause(order)))
 
 fn model_find(db: &mut Db, table: &String, id: Int) -> String ! io, alloc
-    ps = List.new[String]()
-    x = sk_sl_push(&mut ps, int_to_str(id))
-    db_json_one_p(db, &("SELECT * FROM " + sw_ident(table) + " WHERE id = $1"), &ps)
+    db_json_one(db, &("SELECT * FROM " + sw_ident(table) + " WHERE id = " + int_to_str(id)))
 
 fn model_where(db: &mut Db, table: &String, col: &String, val: &String, order: &String) -> String ! io, alloc
-    ps = List.new[String]()
-    x = sk_sl_push(&mut ps, val.clone())
-    db_json_all_p(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = $1" + sw_order_clause(order)), &ps)
+    schema = db_schema(db, table)
+    db_json_all(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = " + sw_sql_literal(&schema.get(col), val) + sw_order_clause(order)))
 
 fn model_find_by(db: &mut Db, table: &String, col: &String, val: &String) -> String ! io, alloc
-    ps = List.new[String]()
-    x = sk_sl_push(&mut ps, val.clone())
-    db_json_one_p(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = $1"), &ps)
+    schema = db_schema(db, table)
+    db_json_one(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = " + sw_sql_literal(&schema.get(col), val)))
 
 fn model_count(db: &mut Db, table: &String) -> Int ! io, alloc
     sk_parse_int(&db_scalar_p(db, &("SELECT count(*) FROM " + sw_ident(table)), &List.new[String]()))
 
 fn model_exists(db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
-    ps = List.new[String]()
-    x = sk_sl_push(&mut ps, int_to_str(id))
-    if str_len(&db_scalar_p(db, &("SELECT 1 FROM " + sw_ident(table) + " WHERE id = $1"), &ps)) > 0
+    if str_len(&db_scalar_p(db, &("SELECT 1 FROM " + sw_ident(table) + " WHERE id = " + int_to_str(id)), &List.new[String]())) > 0
         return 1
     0
 
 # INSERT ... RETURNING. Devuelve la fila creada o "" (consulta db_last_error).
 fn model_create(db: &mut Db, table: &String, attrs: &Kv) -> String ! io, alloc
-    ks = attrs.keys()
-    n = ks.len()
+    schema = db_schema(db, table)
+    if schema.len() == 0
+        x = db_set_error(db, "tabla desconocida: " + table.clone())
+        return ""
     cols = ""
     vals = ""
-    ps = List.new[String]()
-    i = 0
     k = 0
-    while i < n
-        key = ks.get(i)
-        if sw_ident_ok(key) != 0
+    for key in attrs.keys()
+        if sw_ident_ok(&key) != 0
             if k > 0
                 cols = cols + ", "
                 vals = vals + ", "
-            cols = cols + sw_ident(key)
-            x = sk_sl_push(&mut ps, attrs.get(key))
-            vals = vals + "$" + int_to_str(k + 1)
+            cols = cols + sw_ident(&key)
+            vals = vals + sw_sql_literal(&schema.get(&key), &attrs.get(&key))
             k = k + 1
-        i = i + 1
     ins = ""
     if k == 0
         ins = "INSERT INTO " + sw_ident(table) + " DEFAULT VALUES RETURNING *"
     else
         ins = "INSERT INTO " + sw_ident(table) + " (" + cols + ") VALUES (" + vals + ") RETURNING *"
-    r = db_query_p(db, &("WITH ins AS (" + ins + ") SELECT to_jsonb(ins)::text FROM ins"), &ps)
+    r = db_query(db, &("WITH ins AS (" + ins + ") SELECT to_jsonb(ins)::text FROM ins"))
     if pg_ok(&r) == 0
         return ""
     if pg_rows(&r) == 0
         return ""
     pg_get(&r, 0, 0)
 
-# UPDATE ... WHERE id = $n RETURNING. Devuelve la fila o "".
+# UPDATE ... WHERE id = n RETURNING. Devuelve la fila o "".
 fn model_update(db: &mut Db, table: &String, id: Int, attrs: &Kv) -> String ! io, alloc
-    ks = attrs.keys()
-    n = ks.len()
+    schema = db_schema(db, table)
+    if schema.len() == 0
+        x = db_set_error(db, "tabla desconocida: " + table.clone())
+        return ""
     sets = ""
-    ps = List.new[String]()
-    i = 0
     k = 0
-    while i < n
-        key = ks.get(i)
-        if sw_ident_ok(key) != 0
+    for key in attrs.keys()
+        if sw_ident_ok(&key) != 0
             if k > 0
                 sets = sets + ", "
-            x = sk_sl_push(&mut ps, attrs.get(key))
-            sets = sets + sw_ident(key) + " = $" + int_to_str(k + 1)
+            sets = sets + sw_ident(&key) + " = " + sw_sql_literal(&schema.get(&key), &attrs.get(&key))
             k = k + 1
-        i = i + 1
     if k == 0
         return model_find(db, table, id)
-    x = sk_sl_push(&mut ps, int_to_str(id))
-    upd = "UPDATE " + sw_ident(table) + " SET " + sets + " WHERE id = $" + int_to_str(k + 1) + " RETURNING *"
-    r = db_query_p(db, &("WITH upd AS (" + upd + ") SELECT to_jsonb(upd)::text FROM upd"), &ps)
+    upd = "UPDATE " + sw_ident(table) + " SET " + sets + " WHERE id = " + int_to_str(id) + " RETURNING *"
+    r = db_query(db, &("WITH upd AS (" + upd + ") SELECT to_jsonb(upd)::text FROM upd"))
     if pg_ok(&r) == 0
         return ""
     if pg_rows(&r) == 0
@@ -355,9 +487,7 @@ fn model_update(db: &mut Db, table: &String, id: Int, attrs: &Kv) -> String ! io
 
 # Filas borradas (0 si no existía o hubo error).
 fn model_delete(db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
-    ps = List.new[String]()
-    x = sk_sl_push(&mut ps, int_to_str(id))
-    r = db_query_p(db, &("DELETE FROM " + sw_ident(table) + " WHERE id = $1"), &ps)
+    r = db_query(db, &("DELETE FROM " + sw_ident(table) + " WHERE id = " + int_to_str(id)))
     if pg_ok(&r) == 0
         return 0
     pg_affected(&r)
@@ -440,45 +570,40 @@ fn sw_parse_range(spec: &String) -> List[Int] ! alloc
 # inclusion=a|b|c). `unique` necesita la base: se ignora aquí (ver validate_unique). Nº de errores.
 fn validate_rules(errors: &mut Kv, attrs: &Kv, rules: &String) -> Int ! alloc
     segs = sk_split_char(rules, 59)
-    ns = segs.len()
-    i = 0
-    while i < ns
-        seg = sk_trim(segs.get(i))
+    for raw_seg in &segs
+        seg = sk_trim(raw_seg)
         c = sk_index_of(&seg, &":")
         if c > 0
             field = sk_trim(&str_slice(&seg, 0, c))
             rs = sk_split_char(&str_slice(&seg, c + 1, str_len(&seg)), 44)
-            nr = rs.len()
-            j = 0
-            while j < nr
-                r = sk_trim(rs.get(j))
+            for raw_r in &rs
+                r = sk_trim(raw_r)
                 eq = sk_index_of(&r, &"=")
                 name = r.clone()
                 arg = ""
                 if eq > 0
                     name = str_slice(&r, 0, eq)
                     arg = str_slice(&r, eq + 1, str_len(&r))
-                if str_eq(&name, &"presence") != 0
-                    x = validate_presence(errors, attrs, &field)
-                elsif str_eq(&name, &"length") != 0
-                    rg = sw_parse_range(&arg)
-                    x = validate_length(errors, attrs, &field, rg.get(0), rg.get(1))
-                elsif str_eq(&name, &"numeric") != 0
-                    if str_len(&attrs.get(&field)) > 0
-                        x = validate_numeric(errors, attrs, &field)
-                elsif str_eq(&name, &"inclusion") != 0
-                    x = validate_inclusion(errors, attrs, &field, &sk_replace_all(&arg, &"|", &","))
-                j = j + 1
-        i = i + 1
+                match name
+                    "presence" =>
+                        x = validate_presence(errors, attrs, &field)
+                    "length" =>
+                        rg = sw_parse_range(&arg)
+                        x = validate_length(errors, attrs, &field, rg.get(0), rg.get(1))
+                    "numeric" =>
+                        if str_len(&attrs.get(&field)) > 0
+                            x = validate_numeric(errors, attrs, &field)
+                    "inclusion" =>
+                        x = validate_inclusion(errors, attrs, &field, &sk_replace_all(&arg, &"|", &","))
+                    _ =>
+                        ()
     errors.len()
 
 # Las reglas `unique` de `rules` contra la tabla (excluye la fila `id` si es > 0). Nº de errores.
 fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &String, db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
     segs = sk_split_char(rules, 59)
-    ns = segs.len()
-    i = 0
-    while i < ns
-        seg = sk_trim(segs.get(i))
+    for raw_seg in &segs
+        seg = sk_trim(raw_seg)
         c = sk_index_of(&seg, &":")
         if c > 0
             field = sk_trim(&str_slice(&seg, 0, c))
@@ -486,13 +611,14 @@ fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &String, db: &mut Db, tab
             if sk_sl_contains(&rs, &"unique") != 0
                 v = attrs.get(&field)
                 if str_len(&v) > 0
-                    ps = List.new[String]()
-                    ps.push(v)
-                    ps.push(int_to_str(id))
-                    sql = "SELECT 1 FROM " + sw_ident(table) + " WHERE " + sw_ident(&field) + " = $1 AND id <> $2 LIMIT 1"
-                    if str_len(&db_scalar_p(db, &sql, &ps)) > 0
+                    schema = db_schema(db, table)
+                    lit = sw_sql_literal(&schema.get(&field), &v)
+                    excl = ""
+                    if id > 0
+                        excl = " AND id <> " + int_to_str(id)
+                    sql = "SELECT 1 FROM " + sw_ident(table) + " WHERE " + sw_ident(&field) + " = " + lit + excl + " LIMIT 1"
+                    if str_len(&db_scalar_p(db, &sql, &List.new[String]())) > 0
                         x = errors.set(&field, "ya existe")
-        i = i + 1
     errors.len()
 
 # El primer mensaje por campo, no vacío => hay errores.
@@ -524,26 +650,20 @@ fn db_schema(db: &mut Db, table: &String) -> Kv ! io, alloc
         if pg_ok(&r) == 0
             return out
         s = ""
-        i = 0
-        while i < pg_rows(&r)
+        for i in 0..pg_rows(&r)
             if i > 0
                 s = s + ","
             s = s + pg_get(&r, i, 0) + ":" + pg_get(&r, i, 1)
-            i = i + 1
         db.schema.push(table.clone())
         db.schema.push(s)
         hit = db_schema_cached(&db.schema, table)
     parts = sk_split_char(&hit, 44)
-    n = parts.len()
-    j = 0
-    while j < n
-        p = parts.get(j)
+    for p in &parts
         c = sk_index_of(p, &":")
         if c > 0
             k = str_slice(p, 0, c)
             v = str_slice(p, c + 1, str_len(p))
             x2 = out.set(&k, v)
-        j = j + 1
     out
 
 fn db_begin(db: &mut Db) -> String ! io, alloc
@@ -598,20 +718,15 @@ fn model_json(id: Int, attrs: &Kv, numeric: &String) -> String ! alloc
     nums = sk_split_char(numeric, 44)
     parts = List.new[String]()
     parts.push(jb_kv(&"id", &int_to_str(id)))
-    ks = attrs.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
-        v = attrs.get(k)
-        if sk_sl_contains(&nums, k) != 0
+    for k in attrs.keys()
+        v = attrs.get(&k)
+        if sk_sl_contains(&nums, &k) != 0
             if sw_is_number(&v) != 0
-                parts.push(jb_kv(k, &v))
+                parts.push(jb_kv(&k, &v))
             else
-                parts.push(jb_kv(k, &"null"))
+                parts.push(jb_kv(&k, &"null"))
         else
-            parts.push(jb_kv(k, &json_quote(&v)))
-        i = i + 1
+            parts.push(jb_kv(&k, &json_quote(&v)))
     jb_obj(&jb_join(&parts))
 
 # ---------------------------------------------------------------- columnas por reflexión
@@ -619,13 +734,11 @@ fn model_json(id: Int, attrs: &Kv, numeric: &String) -> String ! alloc
 # La tabla de un modelo por convención: el nombre del tipo en minúsculas y en plural (`Post` -> `posts`).
 fn model_table(type_name: &String) -> String ! alloc
     out = ""
-    i = 0
-    while i < type_name.len()
+    for i in 0..type_name.len()
         c = type_name.char(i)
         if c >= 65 && c <= 90
             c = c + 32
         out = out + String.from_char(c)
-        i = i + 1
     out + "s"
 
 # El texto de una columna para la base de datos o un kv: `7`, `1.5`, `true`, el texto tal cual; "" si no hay.
@@ -785,12 +898,9 @@ protocol Model
     method attrs(&self) -> Kv ! alloc
         kv = Kv.new()
         fs = self.fields()
-        i = 0
-        while i < fs.len()
-            f = fs.get(i)
+        for f in &fs
             if f.name.eq("id") == 0
                 kv.set(&f.name, model_value_text(&self.get_field(&f.name)))
-            i = i + 1
         kv
 
     method rules(&self) -> String ! alloc
@@ -827,12 +937,9 @@ protocol Model
     static build(attrs: &Kv) -> Self ! alloc
         v = Self.default()
         fs = v.fields()
-        i = 0
-        while i < fs.len()
-            f = fs.get(i)
+        for f in &fs
             if attrs.has(&f.name) != 0
                 v.set_field(&f.name, model_value(&f.ty, &attrs.get(&f.name)))
-            i = i + 1
         v
 
     static from_row(row: &String) -> Self ! alloc
@@ -871,9 +978,6 @@ protocol Model
     method to_json(&self) -> String ! alloc
         parts = List.new[String]()
         fs = self.fields()
-        i = 0
-        while i < fs.len()
-            f = fs.get(i)
+        for f in &fs
             parts.push(jb_kv(&f.name, &model_value_json(&self.get_field(&f.name))))
-            i = i + 1
         jb_obj(&jb_join(&parts))

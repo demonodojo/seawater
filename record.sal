@@ -2,6 +2,7 @@
 #
 #   Query.from("posts").where("published", "true").order("id DESC").limit(10).all(&mut db)    # JSON '[...]'
 #   Query.from("posts").where_op("views", ">", "100").count(&mut db)
+#   q = Query.from("posts").where_arel(&Arel.all(&[Arel.eq("published", "true"), Arel.gt("views", "10")]))
 #   Query.from("posts").with_many("comments", "post_id", "comments").all(&mut db)             # sin N+1
 #
 #   p = Record.build("posts", attrs)          # attrs: kv (p. ej. c.permit(...))
@@ -13,11 +14,13 @@
 #   p.destroy(&mut db)                             p.to_json()
 #
 # Sin esquema declarado: las columnas y tipos salen de information_schema (db_schema). Un valor vacío en una
-# columna que no es de texto se guarda como NULL. Los nombres se validan; los valores van como parámetros $n.
+# columna que no es de texto se guarda como NULL. Los nombres se validan y cada valor se escribe como un
+# literal del tipo de su columna (booleano TRUE/FALSE, número sin comillas, texto entrecomillado).
 # sal no tiene herencia ni funciones como valores: no hay callbacks automáticos; llama a tus hooks antes de save.
 
 import "util.sal"
 import "model.sal"
+import "arel.sal"
 import "salkit/json.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
@@ -28,28 +31,6 @@ fn sw_and(a: &String, b: &String) -> String ! alloc
         return b.clone()
     a + " AND " + b
 
-fn sw_op_ok(op: &String) -> String ! alloc
-    o = sk_lower(&sk_trim(op))
-    if str_eq(&o, &"=") != 0
-        return "="
-    if str_eq(&o, &"!=") != 0
-        return "<>"
-    if str_eq(&o, &"<>") != 0
-        return "<>"
-    if str_eq(&o, &"<") != 0
-        return "<"
-    if str_eq(&o, &">") != 0
-        return ">"
-    if str_eq(&o, &"<=") != 0
-        return "<="
-    if str_eq(&o, &">=") != 0
-        return ">="
-    if str_eq(&o, &"like") != 0
-        return "LIKE"
-    if str_eq(&o, &"ilike") != 0
-        return "ILIKE"
-    "="
-
 # ================================================================ Query
 
 # Inmutable por valor: cada método devuelve una Query nueva (los parámetros se copian).
@@ -57,61 +38,75 @@ struct Query
     table: String
     conds: String
     params: List[String]
+    pcols: List[String]
     ord: String
     lim: Int
     off: Int
     extras: String
 
 static Query.from(table: &String) -> Query ! alloc
-    Query(table.clone(), "", List.new[String](), "", 0, 0, "")
+    Query(table.clone(), "", List.new[String](), List.new[String](), "", 0, 0, "")
 
-method Query.with_cond(&self, cond: String, ps: List[String]) -> Query ! alloc
-    Query(self.table.clone(), sw_and(&self.conds, &cond), ps, self.ord.clone(), self.lim, self.off, self.extras.clone())
+method Query.with_cond(&self, cond: String, ps: List[String], cols: List[String]) -> Query ! alloc
+    Query(self.table.clone(), sw_and(&self.conds, &cond), ps, cols, self.ord.clone(), self.lim, self.off, self.extras.clone())
 
 method Query.where_op(&self, col: &String, op: &String, val: &String) -> Query ! alloc
     ps = self.params.clone()
+    cols = self.pcols.clone()
     ps.push(val.clone())
-    self.with_cond(sw_ident(col) + " " + sw_op_ok(op) + " $" + int_to_str(ps.len()), ps)
+    cols.push(col.clone())
+    self.with_cond(sw_ident(col) + " " + sw_op_ok(op) + " $" + int_to_str(ps.len()), ps, cols)
 
 method Query.where(&self, col: &String, val: &String) -> Query ! alloc
     self.where_op(col, &"=", val)
 
+# Añade una expresión de `arel.sal` (compuesta con all/any/not) como condición AND.
+method Query.where_arel(&self, expr: &Arel) -> Query ! alloc
+    ps = self.params.clone()
+    cols = self.pcols.clone()
+    for i in 0..expr.params.len()
+        ps.push(expr.params.get(i).clone())
+        cols.push(expr.cols.get(i).clone())
+    self.with_cond(arel_shift(&expr.sql, self.params.len()), ps, cols)
+
 method Query.where_null(&self, col: &String) -> Query ! alloc
-    self.with_cond(sw_ident(col) + " IS NULL", self.params.clone())
+    self.with_cond(sw_ident(col) + " IS NULL", self.params.clone(), self.pcols.clone())
 
 method Query.where_not_null(&self, col: &String) -> Query ! alloc
-    self.with_cond(sw_ident(col) + " IS NOT NULL", self.params.clone())
+    self.with_cond(sw_ident(col) + " IS NOT NULL", self.params.clone(), self.pcols.clone())
 
 # col IN (a,b,c) con la lista separada por comas.
 method Query.where_in(&self, col: &String, csv: &String) -> Query ! alloc
     ps = self.params.clone()
+    cols = self.pcols.clone()
     vals = sk_split_char(csv, 44)
     holders = ""
-    n = vals.len()
-    i = 0
-    while i < n
+    for i in 0..vals.len()
         ps.push(sk_trim(vals.get(i)))
+        cols.push(col.clone())
         if i > 0
             holders = holders + ","
         holders = holders + "$" + int_to_str(ps.len())
-        i = i + 1
-    self.with_cond(sw_ident(col) + " IN (" + holders + ")", ps)
+    self.with_cond(sw_ident(col) + " IN (" + holders + ")", ps, cols)
 
 # Fragmento SQL propio con un parámetro opcional (usa $1 dentro del fragmento): where_raw("lower(title) = lower($1)", v).
+# Al no conocer el tipo de la expresión, el valor se envía parametrizado sin tipar.
 method Query.where_raw(&self, frag: &String, val: &String) -> Query ! alloc
     ps = self.params.clone()
+    cols = self.pcols.clone()
     ps.push(val.clone())
+    cols.push("")
     k = int_to_str(ps.len())
-    self.with_cond("(" + sk_replace_all(frag, &"$1", &("$" + k)) + ")", ps)
+    self.with_cond("(" + sk_replace_all(frag, &"$1", &("$" + k)) + ")", ps, cols)
 
 method Query.order(&self, spec: &String) -> Query ! alloc
-    Query(self.table.clone(), self.conds.clone(), self.params.clone(), sw_order_clause(spec), self.lim, self.off, self.extras.clone())
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), sw_order_clause(spec), self.lim, self.off, self.extras.clone())
 
 method Query.limit(&self, n: Int) -> Query ! alloc
-    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.ord.clone(), n, self.off, self.extras.clone())
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), n, self.off, self.extras.clone())
 
 method Query.offset(&self, n: Int) -> Query ! alloc
-    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.ord.clone(), self.lim, n, self.extras.clone())
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, n, self.extras.clone())
 
 # Página 1..n de `per` filas.
 method Query.page(&self, n: Int, per: Int) -> Query ! alloc
@@ -124,7 +119,7 @@ method Query.add_extra(&self, expr: &String) -> Query ! alloc
     e = self.extras.clone()
     if str_len(&e) > 0
         e = e + ", "
-    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.ord.clone(), self.lim, self.off, e + expr)
+    Query(self.table.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, e + expr)
 
 # Carga las filas hijas de cada fila como array JSON bajo `key` (una sola consulta).
 method Query.with_many(&self, child: &String, fk: &String, key: &String) -> Query ! alloc
@@ -150,17 +145,31 @@ method Query.to_sql(&self) -> String ! alloc
         sql = sql + " OFFSET " + int_to_str(self.off)
     sql
 
+# SQL final: cada valor se convierte en un literal del tipo de su columna (booleanos como
+# TRUE/FALSE, números sin comillas, texto entrecomillado). `to_sql()` solo sirve para inspección.
+method Query.compile(&self, schema: &Kv) -> Bound ! alloc
+    sw_bind_sql(&self.to_sql(), &self.params, &self.pcols, schema)
+
+method Query.compile_where(&self, schema: &Kv) -> Bound ! alloc
+    sw_bind_sql(&self.where_sql(), &self.params, &self.pcols, schema)
+
 # '[ {...}, ... ]'
 method Query.all(&self, db: &mut Db) -> String ! io, alloc
-    db_json_all_p(db, &self.to_sql(), &self.params)
+    schema = db_schema(db, &self.table)
+    b = self.compile(&schema)
+    db_json_all_p(db, &b.sql, &b.params)
 
 # Primera fila como '{...}' o "".
 method Query.first(&self, db: &mut Db) -> String ! io, alloc
     q = self.limit(1)
-    db_json_one_p(db, &q.to_sql(), &q.params)
+    schema = db_schema(db, &q.table)
+    b = q.compile(&schema)
+    db_json_one_p(db, &b.sql, &b.params)
 
 method Query.count(&self, db: &mut Db) -> Int ! io, alloc
-    sk_parse_int(&db_scalar_p(db, &("SELECT count(*) FROM " + sw_ident(&self.table) + " t" + self.where_sql()), &self.params))
+    schema = db_schema(db, &self.table)
+    b = self.compile_where(&schema)
+    sk_parse_int(&db_scalar_p(db, &("SELECT count(*) FROM " + sw_ident(&self.table) + " t" + b.sql), &b.params))
 
 method Query.exists(&self, db: &mut Db) -> Int ! io, alloc
     if self.count(db) > 0
@@ -170,14 +179,18 @@ method Query.exists(&self, db: &mut Db) -> Int ! io, alloc
 
 # Valores de una columna como array JSON.
 method Query.pluck(&self, db: &mut Db, col: &String) -> String ! io, alloc
-    s = db_scalar_p(db, &("SELECT coalesce(jsonb_agg(x." + sw_ident(col) + "), '[]'::jsonb)::text FROM (" + self.to_sql() + ") x"), &self.params)
+    schema = db_schema(db, &self.table)
+    b = self.compile(&schema)
+    s = db_scalar_p(db, &("SELECT coalesce(jsonb_agg(x." + sw_ident(col) + "), '[]'::jsonb)::text FROM (" + b.sql + ") x"), &b.params)
     if str_len(&s) == 0
         return "[]"
     s
 
 # Filas borradas.
 method Query.delete_all(&self, db: &mut Db) -> Int ! io, alloc
-    r = db_query_p(db, &("DELETE FROM " + sw_ident(&self.table) + self.where_sql()), &self.params)
+    schema = db_schema(db, &self.table)
+    b = self.compile_where(&schema)
+    r = db_query_p(db, &("DELETE FROM " + sw_ident(&self.table) + b.sql), &b.params)
     if pg_ok(&r) == 0
         return 0
     pg_affected(&r)
@@ -185,23 +198,22 @@ method Query.delete_all(&self, db: &mut Db) -> Int ! io, alloc
 # UPDATE de las filas que casan; attrs: kv columna -> valor. Filas modificadas.
 method Query.update_all(&self, db: &mut Db, attrs: &Kv) -> Int ! io, alloc
     ps = self.params.clone()
+    cols = self.pcols.clone()
     sets = ""
-    ks = attrs.keys()
-    n = ks.len()
-    i = 0
     k = 0
-    while i < n
-        key = ks.get(i)
-        if sw_ident_ok(key) != 0
-            ps.push(attrs.get(key))
+    for key in attrs.keys()
+        if sw_ident_ok(&key) != 0
+            ps.push(attrs.get(&key))
+            cols.push(key.clone())
             if k > 0
                 sets = sets + ", "
-            sets = sets + sw_ident(key) + " = $" + int_to_str(ps.len())
+            sets = sets + sw_ident(&key) + " = $" + int_to_str(ps.len())
             k = k + 1
-        i = i + 1
     if k == 0
         return 0
-    r = db_query_p(db, &("UPDATE " + sw_ident(&self.table) + " SET " + sets + self.where_sql()), &ps)
+    schema = db_schema(db, &self.table)
+    b = sw_bind_sql(&("UPDATE " + sw_ident(&self.table) + " SET " + sets + self.where_sql()), &ps, &cols, &schema)
+    r = db_query_p(db, &b.sql, &b.params)
     if pg_ok(&r) == 0
         return 0
     pg_affected(&r)
@@ -281,16 +293,12 @@ method Record.raw_json(&self) -> String ! alloc
 method Record.changed(&self) -> List[String] ! alloc
     out = List.new[String]()
     ks = self.attrs.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
+    for k in &ks
         if str_eq(k, &"id") == 0
             if self.orig.has(k) == 0
                 out.push(k.clone())
             elsif str_eq(&self.attrs.get(k), &self.orig.get(k)) == 0
                 out.push(k.clone())
-        i = i + 1
     out
 
 # Sustituye los valores por los de una fila JSON '{...}' (la deja "limpia": sin cambios pendientes).
@@ -343,24 +351,8 @@ method Record.valid_db(&mut self, db: &mut Db) -> Int ! io, alloc
 
 # ---------------------------------------------------------------- persistencia
 
-fn rec_is_text(t: &String) -> Int
-    if str_eq(t, &"text") != 0
-        return 1
-    if str_eq(t, &"character varying") != 0
-        return 1
-    if str_eq(t, &"character") != 0
-        return 1
-    0
-
-# Valor para el parámetro: "" -> NULL si la columna no es de texto.
-fn rec_param(schema: &Kv, col: &String, val: &String) -> String ! alloc
-    if str_len(val) == 0
-        if rec_is_text(&schema.get(col)) == 0
-            return pg_null()
-    val.clone()
-
 # INSERT o UPDATE (solo lo cambiado, más updated_at si existe). 1 = guardado; 0 = inválido o error
-# (errors() o db_last_error(db)).
+# (errors() o db_last_error(db)). Cada valor se escribe como literal del tipo de su columna.
 method Record.save(&mut self, db: &mut Db) -> Int ! io, alloc
     if self.valid_db(db) == 0
         return 0
@@ -368,56 +360,44 @@ method Record.save(&mut self, db: &mut Db) -> Int ! io, alloc
     if schema.len() == 0
         x = db_set_error(db, "tabla desconocida: " + self.table)
         return 0
-    ps = List.new[String]()
     sql = ""
     if self.persisted() != 0
         dirty = self.changed()
         sets = ""
-        n = dirty.len()
         k = 0
-        i = 0
-        while i < n
-            col = dirty.get(i)
+        for col in &dirty
             if schema.has(col) != 0
                 if str_eq(col, &"created_at") == 0
-                    ps.push(rec_param(&schema, col, &self.get(col)))
                     if k > 0
                         sets = sets + ", "
-                    sets = sets + sw_ident(col) + " = $" + int_to_str(ps.len())
+                    sets = sets + sw_ident(col) + " = " + sw_sql_literal(&schema.get(col), &self.get(col))
                     k = k + 1
-            i = i + 1
         if k == 0
             return 1
         if schema.has(&"updated_at") != 0
             sets = sets + ", \"updated_at\" = now()"
-        ps.push(self.get(&"id"))
-        sql = "WITH w AS (UPDATE " + sw_ident(&self.table) + " SET " + sets + " WHERE id = $" + int_to_str(ps.len()) + " RETURNING *) SELECT to_jsonb(w)::text FROM w"
+        sql = "WITH w AS (UPDATE " + sw_ident(&self.table) + " SET " + sets + " WHERE id = " + int_to_str(self.id()) + " RETURNING *) SELECT to_jsonb(w)::text FROM w"
     else
         cols = ""
         vals = ""
         ks2 = self.attrs.keys()
-        n2 = ks2.len()
         k2 = 0
-        j = 0
-        while j < n2
-            col2 = ks2.get(j)
+        for col2 in &ks2
             if schema.has(col2) != 0
                 if str_eq(col2, &"id") == 0
-                    ps.push(rec_param(&schema, col2, &self.attrs.get(col2)))
                     if k2 > 0
                         cols = cols + ", "
                         vals = vals + ", "
                     cols = cols + sw_ident(col2)
-                    vals = vals + "$" + int_to_str(ps.len())
+                    vals = vals + sw_sql_literal(&schema.get(col2), &self.attrs.get(col2))
                     k2 = k2 + 1
-            j = j + 1
         ins = ""
         if k2 == 0
             ins = "INSERT INTO " + sw_ident(&self.table) + " DEFAULT VALUES RETURNING *"
         else
             ins = "INSERT INTO " + sw_ident(&self.table) + " (" + cols + ") VALUES (" + vals + ") RETURNING *"
         sql = "WITH w AS (" + ins + ") SELECT to_jsonb(w)::text FROM w"
-    r = db_query_p(db, &sql, &ps)
+    r = db_query(db, &sql)
     if pg_ok(&r) == 0
         return 0
     if pg_rows(&r) == 0
@@ -451,13 +431,9 @@ method Record.belongs_to(&self, db: &mut Db, parent: &String, fk: &String) -> Re
 
 fn rec_kv_json(kv: &Kv) -> String ! alloc
     parts = List.new[String]()
-    ks = kv.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
-        parts.push(jb_kv(k, &json_quote(&kv.get(k))))
-        i = i + 1
+    for k in kv.keys()
+        v = kv.get(&k)
+        parts.push(jb_kv(&k, &json_quote(&v)))
     jb_obj(&jb_join(&parts))
 
 # Tal como vino de la base si no hay cambios (conserva los tipos); si no, desde los atributos (todo texto).

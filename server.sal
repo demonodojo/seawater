@@ -7,7 +7,7 @@
 # Concurrencia: cada petición se atiende en un hilo nuevo. Los hilos de sal tienen ámbito (se unen antes
 # de que mueran los valores que prestan), así que `sw_serve` acepta hasta SEAWATER_CONCURRENCY conexiones
 # (8 por defecto), lanza un hilo por cada una y los une al acabar la tanda. Cada hilo tiene su propio
-# `Db`, que conecta a Postgres la primera vez que consulta y se cierra al terminar la petición.
+# `Db`, que conecta a QuestDB la primera vez que consulta y se cierra al terminar la petición.
 #
 # Entorno: PORT (3000), SEAWATER_ENV (development|production|test), SECRET_KEY_BASE (obligatoria en
 # producción), SEAWATER_VIEWS (app/views), SEAWATER_PUBLIC (public), SEAWATER_CONCURRENCY (8). Escucha
@@ -24,8 +24,11 @@ import "io/env.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
 
-fn sw_env() -> String ! io, alloc
-    env_or(&"SEAWATER_ENV", &"development")
+fn sw_env() -> Symbol ! io, alloc
+    match env_or(&"SEAWATER_ENV", &"development")
+        "production" => :production
+        "test" => :test
+        _ => :development
 
 fn sw_secret() -> String ! io, alloc
     s = getenv("SECRET_KEY_BASE")
@@ -72,13 +75,10 @@ fn sw_read_request(fd: Int, timeout_ms: Int, max_body: Int) -> String ! io, allo
 
 fn req_content_length(head: &String) -> Int ! alloc
     lines = sk_split_lines(head)
-    n = lines.len()
-    i = 1
-    while i < n
+    for i in 1..lines.len()
         l = sk_lower(lines.get(i))
         if sk_starts_with(&l, &"content-length:") != 0
             return sk_parse_int(&sk_trim(&str_slice(&l, 15, str_len(&l))))
-        i = i + 1
     0
 
 fn sw_respond(c: &mut Ctx, public: &String, routes: &Routes, db: &mut Db) -> Response ! io, alloc
@@ -116,7 +116,7 @@ fn sw_handle_arena(raw: &String, routes: &Routes, base: &Db, secret: &String, ou
     local.conn.fd
 
 # Atiende una conexión en el hilo que la recibe: lee la petición, la procesa y escribe la respuesta.
-# El `Db` es de este hilo (conecta al primer uso) y se cierra al acabar, así que Postgres ve una conexión
+# El `Db` es de este hilo (conecta al primer uso) y se cierra al acabar, así que QuestDB ve una conexión
 # por petición en vuelo y ninguna se comparte entre hilos.
 fn sw_request(cfd: Int, routes: &Routes, secret: &String) -> Int ! io, alloc
     db = Db.new()
@@ -152,7 +152,7 @@ fn sw_serve(port: Int) -> Int ! io, alloc
     conc = sk_parse_int(&env_or(&"SEAWATER_CONCURRENCY", &"8"))
     if conc < 1
         conc = 1
-    if str_eq(&sw_env(), &"production") != 0
+    if sw_env() == :production
         if str_len(&getenv("SECRET_KEY_BASE")) == 0
             x = write_str_fd(2, &"SECRET_KEY_BASE es obligatoria en producción\n")
             return 1
@@ -160,7 +160,7 @@ fn sw_serve(port: Int) -> Int ! io, alloc
     if lfd < 0
         x = write_str_fd(2, &("no se pudo escuchar en el puerto " + int_to_str(port) + "\n"))
         return 1
-    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env() + ", " + int_to_str(conc) + " hilos por tanda)\n"))
+    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env().to_str() + ", " + int_to_str(conc) + " hilos por tanda)\n"))
     while 1 == 1
         n = sw_accept_batch(lfd, &routes, &secret, conc)
     0

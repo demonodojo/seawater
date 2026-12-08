@@ -102,18 +102,11 @@ static Response.status_text(code: Int) -> String
 # Serializa a HTTP/1.1 (Connection: close).
 method Response.wire(&self, head_only: Int) -> String ! alloc
     out = "HTTP/1.1 " + int_to_str(self.status) + " " + Response.status_text(self.status) + "\r\n"
-    ks = self.headers.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
-        out = out + k + ": " + self.headers.get(k) + "\r\n"
-        i = i + 1
-    c = self.cookies.len()
-    j = 0
-    while j < c
-        out = out + "Set-Cookie: " + self.cookies.get(j) + "\r\n"
-        j = j + 1
+    for k in self.headers.keys()
+        v = self.headers.get(&k)
+        out = out + k + ": " + v + "\r\n"
+    for c in self.cookies.clone()
+        out = out + "Set-Cookie: " + c + "\r\n"
     out = out + "Content-Length: " + int_to_str(str_len(&self.body)) + "\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
     if head_only != 0
         return out

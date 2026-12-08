@@ -1,6 +1,6 @@
 ---
 name: seawater-orm
-description: Crea modelos, consultas y migraciones en seawater sobre PostgreSQL, con model.sal (ActiveRecord ligero) o record.sal (Query/Record dinámico). Úsala al definir tablas, escribir consultas con filtros/orden/paginación, añadir validaciones, asociaciones o transacciones, o depurar errores de base de datos.
+description: Crea modelos, consultas y migraciones en seawater sobre QuestDB (questdb-rust por PostgreSQL Wire), con model.sal (ActiveRecord ligero) o record.sal (Query/Record dinámico). Úsala al definir tablas, escribir consultas con filtros/orden/paginación, añadir validaciones, asociaciones o transacciones, o depurar errores de base de datos.
 ---
 
 # Modelos y base de datos
@@ -12,7 +12,8 @@ Hay dos capas; elige una y no las mezcles en el mismo recurso.
 | `model.sal` + struct del modelo | modelo explícito y tipado (lo que genera `generate model`) | `Post.new(kv)`, `Post.find`, `Post.all`, `model_create/update/delete` |
 | `record.sal` | CRUD dinámico sin struct, prototipos y tareas | `Query.from(...)`, `Record.build/find/set/save` |
 
-Conexión: `DATABASE_URL` o `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`/`DB_NAME`. `db = Db.new()`
+Conexión: `DATABASE_URL` (por ejemplo `questdb://admin:quest@127.0.0.1:8812/qdb`) o
+`DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`/`DB_NAME`; por defecto `127.0.0.1:8812`. `db = Db.new()`
 una vez por proceso; reconecta si se cae. `Db` es un struct (`conn: PgConn`, `err`, `schema`) y las
 funciones lo reciben como `db: &mut Db`.
 
@@ -41,7 +42,11 @@ La tabla debe existir antes de usar `Record.save`: el esquema se consulta y se c
 ## Query (record.sal)
 
 Inmutable: cada método devuelve una `Query` nueva. Los nombres de tabla/columna se validan
-(`[a-z0-9_]` → si no, `invalid_identifier`) y los valores van siempre parametrizados (`$n`).
+(`[a-z0-9_]` → si no, `invalid_identifier`) y cada valor se convierte en un literal del tipo real de
+su columna según `information_schema`: booleanos como `TRUE`/`FALSE`, números sin comillas y texto
+entrecomillado (con `'` escapada). Así `where(&"published", &"true")` y `where(&"title", &"42")`
+funcionan con sus tipos respectivos. `where_raw` no conoce el tipo de la expresión: su valor va como
+parámetro `$n`.
 
 ```sal
 q = Query.from(&"posts").where(&"published", "true").where_op(&"views", &">=", "10")
@@ -56,6 +61,22 @@ Métodos: `where`, `where_op(col, op, val)`, `where_null`, `where_not_null`, `wh
 `where_raw("lower(a) = lower($1)", val)`, `order`, `limit`, `offset`, `page(n, per)`,
 `with_many(child, fk, key)`, `with_one(parent, fk, key)`, `add_extra(expr)`, `all`, `first`, `count`,
 `exists`, `pluck(db, col)`, `delete_all`, `update_all(db, kv)`. Un `op` no permitido se convierte en `=`.
+
+`to_sql()` devuelve la consulta con `$n` (inspección sin base de datos); `compile(&schema)` devuelve
+un `Bound` con los literales tipados y solo los parámetros de `where_raw`.
+
+### Arel (`arel.sal`)
+
+Condiciones componibles y reutilizables, sin concatenar SQL. Cada expresión es inmutable y se añade
+con `Query.where_arel(&expr)`: `Arel.eq/neq/gt/gte/lt/lte/like/ilike/one_of`, `Arel.is_null/is_not_null`,
+`Arel.raw(frag, val)` (usa `$1` en el fragmento), `Arel.and(a, b)`, `Arel.or(a, b)`, `Arel.not(x)` y
+`Arel.all(&items)` / `Arel.any(&items)` con `items: List[Arel]` (lista vacía: `TRUE`/`FALSE`).
+Las columnas pueden ir cualificadas (`"posts.id"`).
+
+```sal
+pub = Arel.eq(&"published", &"true")
+q = Query.from(&"posts").where_arel(&Arel.and(&pub, &Arel.gt(&"views", &"100")))
+```
 
 ## Record (dinámico)
 
@@ -95,13 +116,13 @@ x = db_begin(&mut db) ; x = db_commit(&mut db) ; x = db_rollback_tx(&mut db)
 ```
 
 Preferir `db_*_p` con parámetros a concatenar valores. `model_*` valida identificadores; `db_exec` no.
-Las filas vuelven como JSON calculado por Postgres (`to_jsonb`), de ahí que se pasen tal cual a las
-vistas.
+Las filas vuelven como JSON calculado por el servidor PGWire (`to_jsonb`), de ahí que se pasen tal cual a
+las vistas.
 
 ## Comprobar
 
 - `sal test` cubre la generación de SQL en `tests/sal/test_record.sal` (sin base de datos).
-- Contra Postgres real: `examples/blog` (`docker compose up -d --wait`,
-  `DATABASE_URL=postgres://blog:blog@127.0.0.1:55433/blog_development`), `bin/seawater migrate` y
+- Contra QuestDB real: `examples/blog` (`docker compose up -d --wait`,
+  `DATABASE_URL=questdb://admin:quest@127.0.0.1:55433/qdb`), `bin/seawater migrate` y
   `sal run tasks/record_demo.sal` como referencia completa.
 - Si `save` falla con la tabla desconocida, la migración no se aplicó o el nombre no coincide.

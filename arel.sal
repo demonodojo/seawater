@@ -1,0 +1,230 @@
+# seawater/arel.sal — expresiones de consulta componibles (estilo Arel) para `Query`.
+#
+#   pub = Arel.eq(&"published", &"true")
+#   top = Arel.and(&pub, &Arel.gt(&"views", &"100"))
+#   q   = Query.from(&"posts").where_arel(&top).order(&"id DESC").all(&mut db)
+#   q   = Query.from(&"posts").where_arel(&Arel.or(&pub, &Arel.like(&"title", "x%"))).count(&mut db)
+#   q   = Query.from(&"posts").where_arel(&Arel.all(&items)).count(&mut db)   # items: List[Arel]
+#
+# Una expresión guarda un fragmento SQL con sus valores y la columna que tipa cada valor; la consulta
+# la añade con `Query.where_arel` y el compilador los escribe como literales del tipo de su columna
+# (igual que `where`/`where_op`). Las columnas pueden ir cualificadas: `Arel.eq(&"posts.id", ...)`
+# compila a `"posts"."id"` y el valor se tipa con el esquema de la tabla de la consulta.
+#
+# `all`/`any`/`not` combinan expresiones sin concatenar SQL a mano: sirven para definir una condición
+# una vez y reutilizarla en varias consultas. Cada expresión es inmutable (como `Query`).
+
+import "model.sal"
+import "salkit/strbuf.sal"
+import "salkit/int.sal"
+
+# Condición booleana: fragmento SQL con `$1..$n` y, por cada `$i`, su valor y la columna que lo tipa
+# ("" cuando es una expresión cruda y el valor va parametrizado sin tipar).
+struct Arel
+    sql: String
+    params: List[String]
+    cols: List[String]
+
+# `posts.id` -> `"posts"."id"` (cada parte validada como identificador).
+fn arel_qual(name: &String) -> String ! alloc
+    parts = sk_split_char(name, 46)
+    out = ""
+    for p in &parts
+        t = sk_trim(p)
+        if str_len(&out) > 0
+            out = out + "."
+        out = out + sw_ident(&t)
+    out
+
+# `posts.id` -> `id`: la clave con la que se busca el tipo de la columna en el esquema.
+fn arel_bare(name: &String) -> String ! alloc
+    parts = sk_split_char(name, 46)
+    sk_trim(parts.get(parts.len() - 1)).clone()
+
+# Suma `off` a cada `$n` del fragmento (sin tocar los `$` de cadenas ni identificadores entrecomillados),
+# para poder anexar una expresión a otra renumerando sus parámetros.
+fn arel_shift(sql: &String, off: Int) -> String ! alloc
+    if off == 0
+        return sql.clone()
+    out = ""
+    n = str_len(sql)
+    i = 0
+    quote = 0
+    while i < n
+        c = str_char(sql, i)
+        if quote == 39
+            out = out + String.from_char(c)
+            i = i + 1
+            if c == 39
+                if i < n
+                    if str_char(sql, i) == 39
+                        out = out + "'"
+                        i = i + 1
+                    else
+                        quote = 0
+                else
+                    quote = 0
+        elsif quote == 34
+            out = out + String.from_char(c)
+            i = i + 1
+            if c == 34
+                if i < n
+                    if str_char(sql, i) == 34
+                        out = out + "\""
+                        i = i + 1
+                    else
+                        quote = 0
+                else
+                    quote = 0
+        elsif c == 39
+            quote = 39
+            out = out + "'"
+            i = i + 1
+        elsif c == 34
+            quote = 34
+            out = out + "\""
+            i = i + 1
+        elsif c == 36
+            j = i + 1
+            idx = 0
+            digits = 0
+            while j < n
+                d = str_char(sql, j)
+                if d >= 48 && d <= 57
+                    idx = idx * 10 + (d - 48)
+                    digits = digits + 1
+                    j = j + 1
+                else
+                    break
+            if digits > 0
+                out = out + "$" + int_to_str(idx + off)
+                i = j
+            else
+                out = out + "$"
+                i = i + 1
+        else
+            out = out + String.from_char(c)
+            i = i + 1
+    out
+
+# Operador de comparación permitido (un `op` desconocido se convierte en `=`).
+fn sw_op_ok(op: &String) -> String ! alloc
+    match sk_lower(&sk_trim(op))
+        "=" => "="
+        "!=" => "<>"
+        "<>" => "<>"
+        "<" => "<"
+        ">" => ">"
+        "<=" => "<="
+        ">=" => ">="
+        "like" => "LIKE"
+        "ilike" => "ILIKE"
+        _ => "="
+
+# Comparación `col op $1`; el operador pasa por la lista permitida.
+static Arel.cmp(col: &String, op: &String, val: &String) -> Arel ! alloc
+    ps = List.new[String]()
+    ps.push(val.clone())
+    cs = List.new[String]()
+    cs.push(arel_bare(col))
+    Arel(arel_qual(col) + " " + sw_op_ok(op) + " $1", ps, cs)
+
+static Arel.eq(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &"=", val)
+
+static Arel.neq(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &"<>", val)
+
+static Arel.gt(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &">", val)
+
+static Arel.gte(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &">=", val)
+
+static Arel.lt(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &"<", val)
+
+static Arel.lte(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &"<=", val)
+
+static Arel.like(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &"LIKE", val)
+
+static Arel.ilike(col: &String, val: &String) -> Arel ! alloc
+    Arel.cmp(col, &"ILIKE", val)
+
+static Arel.is_null(col: &String) -> Arel ! alloc
+    Arel(arel_qual(col) + " IS NULL", List.new[String](), List.new[String]())
+
+static Arel.is_not_null(col: &String) -> Arel ! alloc
+    Arel(arel_qual(col) + " IS NOT NULL", List.new[String](), List.new[String]())
+
+# `col IN (a,b,c)` con los valores separados por comas.
+static Arel.one_of(col: &String, csv: &String) -> Arel ! alloc
+    vals = sk_split_char(csv, 44)
+    ps = List.new[String]()
+    cs = List.new[String]()
+    holders = ""
+    for i in 0..vals.len()
+        ps.push(sk_trim(vals.get(i)))
+        cs.push(arel_bare(col))
+        if i > 0
+            holders = holders + ","
+        holders = holders + "$" + int_to_str(i + 1)
+    Arel(arel_qual(col) + " IN (" + holders + ")", ps, cs)
+
+# Fragmento SQL propio con un valor: usa `$1` dentro del fragmento, p. ej.
+# `Arel.raw(&"lower(title) = lower($1)", &"X")`. El valor va parametrizado sin tipar.
+static Arel.raw(frag: &String, val: &String) -> Arel ! alloc
+    ps = List.new[String]()
+    ps.push(val.clone())
+    cs = List.new[String]()
+    cs.push("")
+    Arel("(" + frag + ")", ps, cs)
+
+# Conjunción; lista vacía -> TRUE.
+static Arel.all(items: &List[Arel]) -> Arel ! alloc
+    if items.len() == 0
+        return Arel("TRUE", List.new[String](), List.new[String]())
+    ps = List.new[String]()
+    cs = List.new[String]()
+    frag = ""
+    for it in items
+        if str_len(&frag) > 0
+            frag = frag + " AND "
+        frag = frag + arel_shift(&it.sql, ps.len())
+        for i in 0..it.params.len()
+            ps.push(it.params.get(i).clone())
+            cs.push(it.cols.get(i).clone())
+    Arel("(" + frag + ")", ps, cs)
+
+# Disyunción; lista vacía -> FALSE.
+static Arel.any(items: &List[Arel]) -> Arel ! alloc
+    if items.len() == 0
+        return Arel("FALSE", List.new[String](), List.new[String]())
+    ps = List.new[String]()
+    cs = List.new[String]()
+    frag = ""
+    for it in items
+        if str_len(&frag) > 0
+            frag = frag + " OR "
+        frag = frag + arel_shift(&it.sql, ps.len())
+        for i in 0..it.params.len()
+            ps.push(it.params.get(i).clone())
+            cs.push(it.cols.get(i).clone())
+    Arel("(" + frag + ")", ps, cs)
+
+static Arel.and(a: &Arel, b: &Arel) -> Arel ! alloc
+    xs = List.new[Arel]()
+    xs.push(Arel(a.sql.clone(), a.params.clone(), a.cols.clone()))
+    xs.push(Arel(b.sql.clone(), b.params.clone(), b.cols.clone()))
+    Arel.all(&xs)
+
+static Arel.or(a: &Arel, b: &Arel) -> Arel ! alloc
+    xs = List.new[Arel]()
+    xs.push(Arel(a.sql.clone(), a.params.clone(), a.cols.clone()))
+    xs.push(Arel(b.sql.clone(), b.params.clone(), b.cols.clone()))
+    Arel.any(&xs)
+
+static Arel.not(expr: &Arel) -> Arel ! alloc
+    Arel("NOT (" + expr.sql + ")", expr.params.clone(), expr.cols.clone())

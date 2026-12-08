@@ -23,15 +23,13 @@ fn sw_hmac_hex(secret: &String, msg: &String) -> String ! alloc
 # Claves en orden alfabético: la cadena (y por tanto la firma) es determinista.
 fn kv_to_query(kv: &Kv) -> String ! alloc
     out = ""
-    ks = kv.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
-        if i > 0
+    first = 1
+    for k in kv.keys()
+        if first == 0
             out = out + "&"
-        out = out + url_encode(k) + "=" + url_encode(&kv.get(k))
-        i = i + 1
+        first = 0
+        v = kv.get(&k)
+        out = out + url_encode(&k) + "=" + url_encode(&v)
     out
 
 fn session_dump(kv: &Kv, secret: &String) -> String ! alloc
@@ -63,22 +61,16 @@ fn sw_random_hex(n: Int) -> String ! io, alloc
     rc = getrandom_buf(&mut b, n)
     if rc < 0
         # último recurso: reloj. No criptográfico; solo si getrandom falla.
-        i = 0
-        while i < n
+        for i in 0..n
             x = bytes_set_u8(b, i, (i * 73 + 41) % 256)
-            i = i + 1
     bytes_hex(&b, n)
 
 # Mueve las claves flash.* de la sesión a un kv aparte y las borra de la sesión.
 fn flash_take(session: &mut Kv) -> Kv ! alloc
     fl = Kv.new()
     ks = session.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
+    for k in &ks
         if sk_starts_with(k, &"flash.") != 0
             x = fl.set(&str_slice(k, 6, str_len(k)), session.get(k))
             y = session.remove(k)
-        i = i + 1
     fl

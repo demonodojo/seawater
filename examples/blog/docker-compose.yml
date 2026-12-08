@@ -1,12 +1,27 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: blog
-      POSTGRES_PASSWORD: blog
-      POSTGRES_DB: blog_development
-    ports: ["127.0.0.1:55433:5432"]
+  questdb:
+    image: qdb-rust:seawater
+    build:
+      context: ${QUESTDB_RUST_DIR:-../../../questdb-rust}
+    command:
+      - serve
+      - --data-dir
+      - /var/lib/qdb
+      - --http-bind
+      - 0.0.0.0:9000
+      - --pg-bind
+      - 0.0.0.0:8812
+    ports:
+      - "127.0.0.1:55433:8812"
+      - "127.0.0.1:55434:9000"
+    volumes:
+      - questdb-data:/var/lib/qdb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U blog -d blog_development"]
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8812'"]
       interval: 1s
+      timeout: 2s
       retries: 30
+      start_period: 2s
+
+volumes:
+  questdb-data:

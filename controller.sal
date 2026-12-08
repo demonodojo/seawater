@@ -48,14 +48,11 @@ method Ctx.param2(&self, scope: &String, name: &String) -> String ! alloc
 method Ctx.permit(&self, scope: &String, allowed: &String) -> Kv ! alloc
     out = Kv.new()
     keys = sk_split_char(allowed, 44)
-    n = keys.len()
-    i = 0
-    while i < n
-        k = sk_trim(keys.get(i))
+    for raw in &keys
+        k = sk_trim(raw)
         full = scope + "[" + k + "]"
         if self.req.params.has(&full) != 0
             x = out.set(&k, self.req.params.get(&full))
-        i = i + 1
     out
 
 method Ctx.header(&self, name: &String) -> String ! alloc
@@ -100,13 +97,9 @@ init Ctx(raw: &String, routes: &Routes, secret: &String, views_dir: &String) ! i
 
 fn kv_to_json(kv: &Kv) -> String ! alloc
     parts = List.new[String]()
-    ks = kv.keys()
-    n = ks.len()
-    i = 0
-    while i < n
-        k = ks.get(i)
-        parts.push(jb_kv(k, &json_quote(&kv.get(k))))
-        i = i + 1
+    for k in kv.keys()
+        v = kv.get(&k)
+        parts.push(jb_kv(&k, &json_quote(&v)))
     jb_obj(&jb_join(&parts))
 
 # Une dos objetos JSON de texto "{...}" y "{...}" en uno (claves del primero tienen prioridad al leer).

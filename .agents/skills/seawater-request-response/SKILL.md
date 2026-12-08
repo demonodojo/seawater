@@ -7,9 +7,11 @@ description: Implementa rutas, controladores, parámetros, respuestas, sesión, 
 
 ## Registrar una ruta
 
-`config/routes.sal` define `app_routes()` y `app_dispatch(c, db)`. El despacho es un `if` en dos niveles
-porque sal no tiene funciones como valores: `app_dispatch` elige controlador y `<ctrl>_dispatch` elige
-acción.
+`config/routes.sal` define `app_routes()` y `app_dispatch(c, db)`. Como sal no tiene funciones como
+valores, el despacho son dos `match` sobre nombres: `app_dispatch` sobre `c.controller` y
+`<ctrl>_dispatch` sobre `c.action`. Los generadores lo emiten así; `if c.controller_is(...)` /
+`c.action_is(...)` sigue valiendo en apps antiguas, pero en una app mantén el estilo que ya tenga el
+fichero y en código nuevo usa `match`.
 
 ```sal
 import "seawater/router.sal"
@@ -26,8 +28,11 @@ fn app_routes() -> Routes ! alloc
     r
 
 fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.controller_is(&"posts") != 0
-        return posts_dispatch(c, db)
+    match &c.controller
+        "posts" =>
+            return posts_dispatch(c, db)
+        _ =>
+            ()
     Response.not_found()
 ```
 
@@ -54,8 +59,11 @@ fn posts_show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     c.render(&"posts/show", &("{\"post\":" + rec.to_json() + "}"))
 
 fn posts_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.action_is(&"show") != 0
-        return posts_show(c, db)
+    match &c.action
+        "show" =>
+            return posts_show(c, db)
+        _ =>
+            ()
     Response.not_found()
 ```
 
@@ -66,6 +74,8 @@ Reglas:
 - La base de datos **no** va dentro del `Ctx`: se pasa aparte como `db: &mut Db`.
 - No nombres una variable local igual que el módulo del tipo (`post`, `session`): el calificador
   implícito gana y `post.persisted()` falla. Usa `rec`, `sess`, `p`…
+- En `match` despacha con `&c.action` / `&c.controller` (sin `&` mueves el campo del `Ctx`): incluye
+  siempre `_`, y un brazo con sentencias va en suite indentada tras `=>` (ver `AGENTS.md`).
 
 ## Parámetros
 

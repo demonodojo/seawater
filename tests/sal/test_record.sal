@@ -24,6 +24,21 @@ fn main() -> Int ! io, alloc
     wm = Query.from(&"posts").with_many(&"comments", &"post_id", &"comments").to_sql()
     f = f + ck_int(sk_contains(&wm, &"jsonb_agg(c) FROM \"comments\" c WHERE c.\"post_id\" = t.id), '[]'::jsonb) AS \"comments\" FROM"), 1, 13)
 
+    # compilación con tipos de columna (information_schema -> literales SQL)
+    schema = Kv.new()
+    x = schema.set(&"id", "bigint")
+    x = schema.set(&"published", "boolean")
+    x = schema.set(&"title", "text")
+    x = schema.set(&"views", "bigint")
+    tb = Query.from(&"posts").where(&"id", &"7").where(&"published", &"true").where(&"title", &"42").compile(&schema)
+    f = f + ck_str(tb.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE \"id\" = 7 AND \"published\" = TRUE AND \"title\" = '42'", 14)
+    f = f + ck_int(tb.params.len(), 0, 15)
+    rb = Query.from(&"posts").where_raw(&"lower(a) = lower($1)", &"O'Brien").where(&"published", &"false").compile(&schema)
+    f = f + ck_str(rb.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE (lower(a) = lower($1)) AND \"published\" = FALSE", 16)
+    f = f + ck_int(rb.params.len(), 1, 17)
+    f = f + ck_str(Query.from(&"posts").where(&"views", &"").compile(&schema).sql, "SELECT t.* FROM \"posts\" t WHERE \"views\" = NULL", 18)
+    f = f + ck_str(Query.from(&"posts").where(&"title", &"O'Brien").compile(&schema).sql, "SELECT t.* FROM \"posts\" t WHERE \"title\" = 'O''Brien'", 19)
+
     # Record sin base de datos: atributos, cambios, validación, JSON
     attrs = Kv.new()
     x = attrs.set(&"title", "ab")

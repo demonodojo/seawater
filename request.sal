@@ -46,15 +46,12 @@ method Request.is_json(&self) -> Int ! alloc
 fn req_parse_cookies(h: &String) -> Kv ! alloc
     kv = Kv.new()
     parts = sk_split_char(h, 59)
-    n = parts.len()
-    i = 0
-    while i < n
-        p = sk_trim(parts.get(i))
+    for raw in &parts
+        p = sk_trim(raw)
         e = sk_index_of(&p, &"=")
         if e > 0
             k = str_slice(&p, 0, e)
             x = kv.set(&k, str_slice(&p, e + 1, str_len(&p)))
-        i = i + 1
     kv
 
 # Aplana un objeto JSON de primer nivel dentro de params (y un nivel anidado como `a[b]`).
@@ -116,16 +113,13 @@ init Request(raw: String) ! alloc
         path = str_slice(&target, 0, q)
         query = str_slice(&target, q + 1, str_len(&target))
     headers = Kv.new()
-    n = lines.len()
-    i = 1
-    while i < n
+    for i in 1..lines.len()
         line = lines.get(i)
         c = sk_index_of(line, &":")
         if c > 0
             hk = sk_lower(&str_slice(line, 0, c))
             hv = sk_trim(&str_slice(line, c + 1, str_len(line)))
             x = headers.set(&hk, hv)
-        i = i + 1
     clen = headers.get_int(&"content-length")
     if clen >= 0
         if str_len(&body) > clen
@@ -137,20 +131,14 @@ init Request(raw: String) ! alloc
     elsif sk_contains(&ctype, &"json") != 0
         x = req_json_params(&mut params, &body)
     if str_eq(&method, &"POST") != 0
-        ov = params.get(&"_method")
-        if str_len(&ov) > 0
-            m2 = ov.clone()
-            if str_eq(&m2, &"put") != 0
-                m2 = "PUT"
-            elsif str_eq(&m2, &"patch") != 0
-                m2 = "PATCH"
-            elsif str_eq(&m2, &"delete") != 0
-                m2 = "DELETE"
-            if str_eq(&m2, &"PUT") != 0
+        match sk_lower(&params.get(&"_method"))
+            "put" =>
                 method = "PUT"
-            elsif str_eq(&m2, &"PATCH") != 0
+            "patch" =>
                 method = "PATCH"
-            elsif str_eq(&m2, &"DELETE") != 0
+            "delete" =>
                 method = "DELETE"
+            _ =>
+                ()
     cookies = req_parse_cookies(&headers.get(&"cookie"))
     Request(method, path, query, body, headers, params, cookies, 1)

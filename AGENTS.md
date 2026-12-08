@@ -14,11 +14,28 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
   - el tipo está definido en otro módulo (un método debe estar en el mismo módulo que su struct).
 - Si un método auxiliar no usa `self`, hazlo `static` o `fn`.
 
+## Control de flujo: `for`, `match` y `Symbol`
+
+- **Recorre con `for`, no con índice manual.** Un `i = 0` + `while i < n` que solo avanza de uno en uno se escribe `for i in 0..n`; una lista se recorre con `for x in &xs`.
+  - `for x in &xs` liga `&T` (no consume la lista); `for x in xs` la consume. Si después necesitas la lista, presta.
+  - Usa `while` solo cuando el avance del índice no es uniforme (p. ej. saltar bloques anidados en `view.sal`).
+- **Despacha etiquetas fijas con `match` sobre `String`,** no con cadenas de `if str_eq(...) != 0 / elsif`:
+  ```sal
+  match sw_extension(path)
+      "html" => "text/html; charset=utf-8"
+      "css" => "text/css; charset=utf-8"
+      _ => "application/octet-stream"
+  ```
+  - Incluye siempre un brazo `_`.
+  - Un brazo cuyo cuerpo lleva sentencias necesita suite indentada tras `=>`; `x = ...` o `()` en la misma línea dan `E_PARSE` ("expected pattern"). Para un brazo sin efecto escribe la suite con `()` dentro.
+  - Un brazo puede hacer `return`; el resto de brazos debe devolver el mismo tipo (o `()`) si el `match` es expresión.
+- **`Symbol` solo para conjuntos de etiquetas fijos e internos** (`sw_env() -> Symbol` con `:production` / `:test` / `:development`, comparado con `== :production` y convertido con `.to_str()`). Los símbolos existen en compilación: no sirven para claves dinámicas (cabeceras, parámetros, rutas, claves de `Kv`), que siguen siendo `String`.
+
 ## Convenciones del proyecto
 
 - Los módulos son planos en la raíz (`router.sal`, `view.sal`, `record.sal`…) y las apps los importan como `seawater/<módulo>.sal`.
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater`.
-- sal no tiene funciones como valores: el despacho `controlador#acción` es un `if` (`app_dispatch` → `<ctrl>_dispatch`).
+- sal no tiene funciones como valores: el despacho `controlador#acción` es un `match` sobre `c.controller` / `c.action` en `app_dispatch` → `<ctrl>_dispatch` (los generadores lo emiten así; `if c.controller_is(...)` sigue en apps antiguas).
 
 ## Controladores: `c: &Ctx` / `c: &mut Ctx` y `db: &mut Db`
 
@@ -33,6 +50,12 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - Un método provisto y un `static` del mismo nombre chocan (`Tipo__nombre`): por eso el protocolo usa `load`/`list` y el modelo expone `static T.find`/`T.all`.
 - Límites actuales de sal: no se admiten comentarios dentro del cuerpo de un `protocol` (E_PARSE); dos tipos del mismo módulo con el mismo protocolo con métodos provistos dan E_TYPE ("expected &B, found &A"): un modelo por módulo.
 - Las validaciones van por `validate_rules` / `validate_unique` (las comparte `Record`).
+
+## Consultas
+
+- Para condiciones compuestas o reutilizables usa `Arel` (`arel.sal`) y `Query.where_arel`, no concatenes SQL ni cadenas de `where`:
+  `Arel.and(a, b)`, `Arel.or(a, b)`, `Arel.not(x)`; para un nº variable, `Arel.all(&items)` / `Arel.any(&items)` con
+  `items: List[Arel]`. Columnas cualificadas (`"posts.id"`) y `Arel.raw` para fragmentos con `$1`.
 
 ## Mapas de cadenas
 
@@ -55,4 +78,4 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 
 - Usar el compilador actual: `sal/target/debug/sal` (el de `~/.cargo/bin` es antiguo y no tiene `sal test`).
 - `sal install && sal test` en la raíz. Los tests viven en `tests/sal/test_*.sal` y devuelven el número de fallos como código de salida.
-- Para probar contra Postgres: `examples/blog` (`docker compose up -d --wait`, `DATABASE_URL=postgres://blog:blog@127.0.0.1:55433/blog_development`).
+- Para probar contra QuestDB: `examples/blog` (`docker compose up -d --wait`, `DATABASE_URL=questdb://admin:quest@127.0.0.1:55433/qdb`). El compose construye `questdb-rust` (`QUESTDB_RUST_DIR`, por defecto `../../../questdb-rust`) y expone PGWire en `55433`.

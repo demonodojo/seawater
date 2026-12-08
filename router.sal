@@ -45,12 +45,9 @@ fn router_has_action(only: &String, act: &String) -> Int ! alloc
     if str_len(only) == 0
         return 1
     parts = sk_split_char(only, 44)
-    n = parts.len()
-    i = 0
-    while i < n
-        if str_eq(&sk_trim(parts.get(i)), act) != 0
+    for p in &parts
+        if str_eq(&sk_trim(p), act) != 0
             return 1
-        i = i + 1
     0
 
 # resources con prefijo de ruta (p. ej. "/api") y lista `only` ("" = las siete acciones).
@@ -85,8 +82,7 @@ fn router_match_one(pattern: &String, path: &String, params: &mut Kv) -> Int ! a
     xs = sk_split_char(path, 47)
     np = ps.len()
     nx = xs.len()
-    i = 0
-    while i < np
+    for i in 0..np
         p = ps.get(i)
         if str_len(p) > 0
             if str_char(p, 0) == 42
@@ -111,7 +107,6 @@ fn router_match_one(pattern: &String, path: &String, params: &mut Kv) -> Int ! a
                 return 0
         elsif str_len(s) > 0
             return 0
-        i = i + 1
     if np == nx
         return 1
     0
@@ -127,31 +122,25 @@ fn router_norm_path(path: &String) -> String ! alloc
 # Destino "controlador#acción" para método+ruta, o "" si no hay. Rellena `params` con los segmentos.
 method Routes.find(&self, method: &String, path: &String, params: &mut Kv) -> String ! alloc
     p = router_norm_path(path)
-    n = self.items.len()
-    i = 0
-    while i < n
-        parts = sk_split_char(self.items.get(i), 9)
+    for item in &self.items
+        parts = sk_split_char(item, 9)
         if parts.len() == 3
             if str_eq(parts.get(0), method) != 0
                 tmp = Kv.new()
                 if router_match_one(parts.get(1), &p, &mut tmp) != 0
                     x = params.merge(&tmp)
                     return parts.get(2).clone()
-        i = i + 1
     ""
 
 # ¿La ruta existe con otro método? (para responder 405 en vez de 404)
 method Routes.path_exists(&self, path: &String) -> Int ! alloc
     p = router_norm_path(path)
-    n = self.items.len()
-    i = 0
-    while i < n
-        parts = sk_split_char(self.items.get(i), 9)
+    for item in &self.items
+        parts = sk_split_char(item, 9)
         if parts.len() == 3
             tmp = Kv.new()
             if router_match_one(parts.get(1), &p, &mut tmp) != 0
                 return 1
-        i = i + 1
     0
 
 fn target_controller(target: &String) -> String ! alloc
@@ -169,10 +158,8 @@ fn target_action(target: &String) -> String ! alloc
 # Listado legible (como `rails routes`).
 method Routes.table(&self) -> String ! alloc
     out = ""
-    n = self.items.len()
-    i = 0
-    while i < n
-        parts = sk_split_char(self.items.get(i), 9)
+    for item in &self.items
+        parts = sk_split_char(item, 9)
         if parts.len() == 3
             v = parts.get(0).clone()
             while str_len(&v) < 7
@@ -181,5 +168,4 @@ method Routes.table(&self) -> String ! alloc
             while str_len(&p) < 32
                 p = p + " "
             out = out + v + p + parts.get(2) + "\n"
-        i = i + 1
     out
