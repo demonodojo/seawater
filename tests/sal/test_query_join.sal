@@ -1,0 +1,90 @@
+import "../../record.sal"
+import "../../arel.sal"
+import "support/assert.sal"
+
+fn main() -> Int ! io, alloc
+    f = 0
+
+    # SELECT de columnas concretas.
+    f = f + ck_str(Query.from(&"posts").select(&"id, title").to_sql(), "SELECT t.\"id\", t.\"title\" FROM \"posts\" t", 1)
+    f = f + ck_str(Query.from(&"posts").select(&"*").to_sql(), "SELECT t.* FROM \"posts\" t", 2)
+    f = f + ck_str(Query.from(&"posts").select(&"users.name, posts.*").to_sql(), "SELECT \"users\".\"name\", \"t\".* FROM \"posts\" t", 3)
+    f = f + ck_str(Query.from(&"posts").select(&" id , title ").where(&"published", &"true").order(&"id DESC").to_sql(), "SELECT t.\"id\", t.\"title\" FROM \"posts\" t WHERE t.\"published\" = $1 ORDER BY t.\"id\" DESC", 4)
+    f = f + ck_str(Query.from(&"posts").select(&"id; drop").to_sql(), "SELECT t.\"invalid_identifier\" FROM \"posts\" t", 5)
+    f = f + ck_str(Query.from(&"posts").select(&"").to_sql(), "SELECT t.* FROM \"posts\" t", 6)
+
+    # Nombre de columna inválido en una lista: se entrecomilla como identificador inválido.
+    f = f + ck_str(Query.from(&"posts").select(&"id, bad name, title").to_sql(), "SELECT t.\"id\", t.\"invalid_identifier\", t.\"title\" FROM \"posts\" t", 7)
+
+    # Etiquetas fijas en los extras: con select, `with_many` se añade tras las columnas.
+    wm = Query.from(&"posts").select(&"id").with_many(&"comments", &"post_id", &"comments").to_sql()
+    f = f + ck_int(sk_contains(&wm, &"SELECT t.\"id\", coalesce((SELECT jsonb_agg(c)"), 1, 8)
+
+    # JOIN básico (columna con columna, sin parámetros).
+    f = f + ck_str(Query.from(&"posts").join(&"users", &Arel.cols(&"posts.user_id", &"users.id")).to_sql(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" ON \"t\".\"user_id\" = \"users\".\"id\"", 10)
+    f = f + ck_str(Query.from(&"posts").left_join(&"users", &Arel.col_cmp(&"posts.user_id", &"<>", &"users.id")).to_sql(), "SELECT t.* FROM \"posts\" t LEFT OUTER JOIN \"users\" ON \"t\".\"user_id\" <> \"users\".\"id\"", 11)
+
+    # Join más select, where y orden cualificado.
+    q = Query.from(&"posts").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id")).select(&"posts.id, users.name").where(&"published", &"true").order(&"users.name DESC")
+    f = f + ck_str(q.to_sql(), "SELECT \"t\".\"id\", \"users\".\"name\" FROM \"posts\" t LEFT OUTER JOIN \"users\" ON \"t\".\"user_id\" = \"users\".\"id\" WHERE t.\"published\" = $1 ORDER BY \"users\".\"name\" DESC", 12)
+    f = f + ck_int(q.params.len(), 1, 13)
+
+    # Orden mixto: columna cualificada y columna de la tabla base.
+    f = f + ck_str(Query.from(&"posts").order(&"users.name DESC, id").to_sql(), "SELECT t.* FROM \"posts\" t ORDER BY \"users\".\"name\" DESC, t.\"id\"", 14)
+
+    # Un join con parámetro se numera antes que las condiciones ya existentes.
+    jp = Query.from(&"posts").where(&"a", &"1").join(&"users", &Arel.eq(&"users.active", &"true")).where(&"b", &"2")
+    f = f + ck_str(jp.to_sql(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" ON \"users\".\"active\" = $1 WHERE t.\"a\" = $2 AND t.\"b\" = $3", 15)
+    # params son los de las condiciones; los del join viven en la lista de joins.
+    f = f + ck_int(jp.params.len(), 2, 16)
+    f = f + ck_int(jp.join_count(), 1, 9)
+
+    # Dos joins con parámetro: el segundo desplaza los anteriores.
+    j2 = Query.from(&"posts").join(&"users", &Arel.eq(&"users.active", &"true")).join(&"teams", &Arel.eq(&"teams.public", &"false")).where(&"a", &"1")
+    f = f + ck_str(j2.to_sql(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" ON \"users\".\"active\" = $1 INNER JOIN \"teams\" ON \"teams\".\"public\" = $2 WHERE t.\"a\" = $3", 17)
+
+    # Tipado con el esquema de las tablas unidas: cada valor como literal de su columna.
+    schema = Kv.new()
+    x = schema.set(&"id", "bigint")
+    x = schema.set(&"active", "boolean")
+    b = Query.from(&"posts").join(&"users", &Arel.eq(&"users.active", &"true")).where(&"id", &"7").compile(&schema)
+    f = f + ck_str(b.sql.clone(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" ON \"users\".\"active\" = TRUE WHERE t.\"id\" = 7", 18)
+    f = f + ck_int(b.params.len(), 0, 19)
+
+    # FROM compilado para count (incluye el join y respeta la numeración).
+    jb = Query.from(&"posts").join(&"users", &Arel.eq(&"users.active", &"true")).where(&"id", &"7").compile_from(&schema)
+    f = f + ck_str(jb.sql.clone(), "\"posts\" t INNER JOIN \"users\" ON \"users\".\"active\" = TRUE WHERE t.\"id\" = 7", 20)
+    f = f + ck_int(jb.params.len(), 0, 21)
+
+    # Condición cruda sin parámetros, para ON o WHERE ya formados.
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.frag(&"a = b")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE a = b", 23)
+
+    # Inmutabilidad: derivar no cambia la consulta base.
+    base = Query.from(&"posts")
+    x1 = base.select(&"id").join(&"users", &Arel.cols(&"posts.user_id", &"users.id"))
+    f = f + ck_str(base.to_sql(), "SELECT t.* FROM \"posts\" t", 22)
+
+    # Alias de tabla: self-join con dos alias distintos (la tabla base es siempre `t`).
+    self_join = Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.id"))
+    f = f + ck_str(self_join.to_sql(), "SELECT t.* FROM \"posts\" t INNER JOIN \"posts\" \"p\" ON \"t\".\"parent_id\" = \"p\".\"id\"", 24)
+    f = f + ck_str(self_join.select(&"posts.id, p.title").order(&"p.id DESC").to_sql(), "SELECT \"t\".\"id\", \"p\".\"title\" FROM \"posts\" t INNER JOIN \"posts\" \"p\" ON \"t\".\"parent_id\" = \"p\".\"id\" ORDER BY \"p\".\"id\" DESC", 25)
+    f = f + ck_int(self_join.params.len(), 0, 26)
+
+    # El alias igual al nombre de la tabla no se emite (igual que join).
+    f = f + ck_str(Query.from(&"posts").join_as(&"users", &"users", &Arel.cols(&"posts.user_id", &"users.id")).to_sql(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" ON \"t\".\"user_id\" = \"users\".\"id\"", 27)
+    f = f + ck_str(Query.from(&"posts").left_join_as(&"users", &"u", &Arel.cols(&"posts.user_id", &"u.id")).to_sql(), "SELECT t.* FROM \"posts\" t LEFT OUTER JOIN \"users\" \"u\" ON \"t\".\"user_id\" = \"u\".\"id\"", 28)
+
+    # Un alias inválido se entrecomilla como identificador inválido.
+    f = f + ck_str(Query.from(&"posts").join_as(&"users", &"u; drop", &Arel.cols(&"posts.user_id", &"u.id")).to_sql(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" \"invalid_identifier\" ON \"t\".\"user_id\" = \"u\".\"id\"", 29)
+
+    # La tabla base se puede nombrar con su nombre: se reescribe al alias `t`.
+    f = f + ck_str(Query.from(&"posts").where(&"posts.title", &"x").to_sql(), "SELECT t.* FROM \"posts\" t WHERE \"t\".\"title\" = $1", 30)
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.eq(&"posts.title", &"x")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE \"t\".\"title\" = $1", 31)
+
+    # GROUP BY: columnas simples de la tabla base y cualificadas.
+    f = f + ck_str(Query.from(&"posts").select(&"published").group(&"published").to_sql(), "SELECT t.\"published\" FROM \"posts\" t GROUP BY t.\"published\"", 32)
+    f = f + ck_str(Query.from(&"posts").select(&"users.id, count(*)").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id")).group(&"users.id").order(&"users.id").limit(10).to_sql(), "SELECT \"users\".\"id\", count(*) FROM \"posts\" t LEFT OUTER JOIN \"users\" ON \"t\".\"user_id\" = \"users\".\"id\" GROUP BY \"users\".\"id\" ORDER BY \"users\".\"id\" LIMIT 10", 33)
+    f = f + ck_str(Query.from(&"posts").where(&"published", &"true").group(&"published, category").to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"published\" = $1 GROUP BY t.\"published\", t.\"category\"", 34)
+    # `group` reemplaza al anterior, como `select` y `order`.
+    f = f + ck_str(Query.from(&"posts").group(&"a").group(&"").to_sql(), "SELECT t.* FROM \"posts\" t", 35)
+    f

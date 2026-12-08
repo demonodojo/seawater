@@ -383,8 +383,70 @@ fn sw_bind_sql(sql: &String, ps: &List[String], cols: &List[String], schema: &Kv
                 i = i + 1
     Bound(out, kept)
 
+# Sustituye el calificador de la tabla base por el alias con el que se une en el FROM (`t`):
+# `"posts"."x"` -> `"t"."x"` con table = "posts". No toca lo que va entre comillas simples.
+fn sw_rebase(sql: &String, table: &String) -> String ! alloc
+    if str_len(table) == 0
+        return sql.clone()
+    out = ""
+    n = str_len(sql)
+    i = 0
+    while i < n
+        c = str_char(sql, i)
+        if c == 39
+            out = out + "'"
+            i = i + 1
+            while i < n
+                d = str_char(sql, i)
+                out = out + String.from_char(d)
+                i = i + 1
+                if d == 39
+                    break
+        elsif c == 34
+            j = i + 1
+            inner = ""
+            while j < n
+                d = str_char(sql, j)
+                if d == 34
+                    break
+                inner = inner + String.from_char(d)
+                j = j + 1
+            if j >= n
+                out = out + "\""
+                i = i + 1
+            else
+                if str_eq(&inner, table) != 0
+                    out = out + "\"t\""
+                else
+                    out = out + "\"" + inner + "\""
+                i = j + 1
+        else
+            out = out + String.from_char(c)
+            i = i + 1
+    out
+
 # ORDER BY seguro: "id DESC" / "title" / "" (sin orden). Solo [a-z0-9_] y ASC/DESC opcionales, separados por comas.
-fn sw_order_clause(order: &String) -> String ! alloc
+# Columna de un ORDER BY, opcionalmente cualificada: `title` -> `"title"`, `users.name` ->
+# `"users"."name"`; "" si el nombre no es válido. Con `table` no vacía las columnas simples salen
+# de la tabla base (`t`) y su calificador se reescribe al alias.
+fn sw_col_ref(name: &String, table: &String) -> String ! alloc
+    t = sk_trim(name)
+    p = sk_index_of(&t, &".")
+    if p < 0
+        if sw_ident_ok(&t) == 0
+            return ""
+        if str_len(table) > 0
+            return "t." + sw_ident(&t)
+        return sw_ident(&t)
+    pre = str_slice(&t, 0, p)
+    post = str_slice(&t, p + 1, str_len(&t))
+    if sw_ident_ok(&pre) == 0
+        return ""
+    if sw_ident_ok(&post) == 0
+        return ""
+    sw_rebase(&(sw_ident(&pre) + "." + sw_ident(&post)), table)
+
+fn sw_order_clause(order: &String, table: &String) -> String ! alloc
     if str_len(order) == 0
         return ""
     parts = sk_split_char(order, 44)
@@ -397,10 +459,11 @@ fn sw_order_clause(order: &String) -> String ! alloc
         if sp >= 0
             col = str_slice(&t, 0, sp)
             dir = sk_lower(&sk_trim(&str_slice(&t, sp + 1, str_len(&t))))
-        if sw_ident_ok(&col) != 0
+        ref = sw_col_ref(&col, table)
+        if str_len(&ref) > 0
             if i > 0
                 out = out + ", "
-            out = out + sw_ident(&col)
+            out = out + ref
             if str_eq(&dir, &"desc") != 0
                 out = out + " DESC"
             if str_eq(&dir, &"asc") != 0
@@ -411,14 +474,14 @@ fn sw_order_clause(order: &String) -> String ! alloc
     " ORDER BY " + out
 
 fn model_all(db: &mut Db, table: &String, order: &String) -> String ! io, alloc
-    db_json_all(db, &("SELECT * FROM " + sw_ident(table) + sw_order_clause(order)))
+    db_json_all(db, &("SELECT * FROM " + sw_ident(table) + sw_order_clause(order, &"")))
 
 fn model_find(db: &mut Db, table: &String, id: Int) -> String ! io, alloc
     db_json_one(db, &("SELECT * FROM " + sw_ident(table) + " WHERE id = " + int_to_str(id)))
 
 fn model_where(db: &mut Db, table: &String, col: &String, val: &String, order: &String) -> String ! io, alloc
     schema = db_schema(db, table)
-    db_json_all(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = " + sw_sql_literal(&schema.get(col), val) + sw_order_clause(order)))
+    db_json_all(db, &("SELECT * FROM " + sw_ident(table) + " WHERE " + sw_ident(col) + " = " + sw_sql_literal(&schema.get(col), val) + sw_order_clause(order, &"")))
 
 fn model_find_by(db: &mut Db, table: &String, col: &String, val: &String) -> String ! io, alloc
     schema = db_schema(db, table)

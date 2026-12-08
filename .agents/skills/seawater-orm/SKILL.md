@@ -58,9 +58,47 @@ sql  = q.to_sql()                # inspección sin base de datos
 ```
 
 Métodos: `where`, `where_op(col, op, val)`, `where_null`, `where_not_null`, `where_in(col, "1,2,3")`,
-`where_raw("lower(a) = lower($1)", val)`, `order`, `limit`, `offset`, `page(n, per)`,
-`with_many(child, fk, key)`, `with_one(parent, fk, key)`, `add_extra(expr)`, `all`, `first`, `count`,
-`exists`, `pluck(db, col)`, `delete_all`, `update_all(db, kv)`. Un `op` no permitido se convierte en `=`.
+`where_raw("lower(a) = lower($1)", val)`, `order`, `limit`, `offset`, `page(n, per)`, `select(cols)`,
+`group(cols)`, `join(table, expr)`, `left_join(table, expr)`, `join_as(table, alias, expr)`,
+`left_join_as(table, alias, expr)`, `with_many(child, fk, key)`, `with_one(parent, fk, key)`,
+`add_extra(expr)`, `all`, `first`, `count`, `exists`, `pluck(db, col)`, `delete_all`, `update_all(db, kv)`.
+Un `op` no permitido se convierte en `=`.
+
+### Columnas y joins
+
+`select` recibe una lista de columnas separada por comas. Las simples salen de la tabla base (`t`),
+las cualificadas de la tabla que se nombre; sin `select` se devuelve `t.*`. También admite agregados
+(`count(*)`, `sum(views)`, `avg(users.views)`, `count(distinct id)`). `order` y `group` aceptan
+columnas cualificadas. Nombrar la tabla base con su nombre (`posts.id`) se reescribe al alias `t`.
+
+```sal
+q = Query.from(&"posts").select(&"posts.id, users.name").order(&"users.name DESC")
+q = Query.from(&"posts").select(&"id, title, views")
+counts = Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
+```
+
+`join(table, expr)` / `left_join(table, expr)` unen una tabla cuyo alias es su propio nombre. La
+condición `ON` es un `Arel`; para columnas con columna usa `Arel.cols(a, b)` o
+`Arel.col_cmp(a, op, b)` (sin parámetros) y `Arel.eq`/`frag` si lleva valor:
+
+```sal
+posts = Query.from(&"posts").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id"))
+posts = posts.select(&"posts.id, posts.title, users.name").where(&"users.active", &"true")
+rows = posts.all(&mut db)
+Query.from(&"posts").join(&"comments", &Arel.cols(&"comments.post_id", &"posts.id")).count(&mut db)
+```
+
+Para un alias propio (y así unir dos veces la misma tabla) usa `join_as(table, alias, expr)` /
+`left_join_as`. La tabla base sigue siendo `t`, así que un self-join referencia `t` y el alias:
+
+```sal
+Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.id")).select(&"posts.id, p.title").all(&mut db)
+```
+
+Los valores de un `ON` o de un `where` sobre una columna de la tabla unida se tipan con el esquema de
+esa tabla (se consultan todas las tablas unidas). `count`/`pluck`/`all`/`first` incluyen los joins;
+con joins, `delete_all`/`update_all` resuelven primero los ids y operan por `id IN (...)` (dos viajes).
+QuestDB no soporta `HAVING`: filtra el resultado agrupado con una subconsulta o en la app.
 
 `to_sql()` devuelve la consulta con `$n` (inspección sin base de datos); `compile(&schema)` devuelve
 un `Bound` con los literales tipados y solo los parámetros de `where_raw`.
@@ -69,9 +107,10 @@ un `Bound` con los literales tipados y solo los parámetros de `where_raw`.
 
 Condiciones componibles y reutilizables, sin concatenar SQL. Cada expresión es inmutable y se añade
 con `Query.where_arel(&expr)`: `Arel.eq/neq/gt/gte/lt/lte/like/ilike/one_of`, `Arel.is_null/is_not_null`,
-`Arel.raw(frag, val)` (usa `$1` en el fragmento), `Arel.and(a, b)`, `Arel.or(a, b)`, `Arel.not(x)` y
-`Arel.all(&items)` / `Arel.any(&items)` con `items: List[Arel]` (lista vacía: `TRUE`/`FALSE`).
-Las columnas pueden ir cualificadas (`"posts.id"`).
+`Arel.raw(frag, val)` (usa `$1` en el fragmento), `Arel.frag(sql)` (fragmento sin parámetros),
+`Arel.cols(a, b)` / `Arel.col_cmp(a, op, b)` (columna con columna, para `ON`), `Arel.and(a, b)`,
+`Arel.or(a, b)`, `Arel.not(x)` y `Arel.all(&items)` / `Arel.any(&items)` con `items: List[Arel]`
+(lista vacía: `TRUE`/`FALSE`). Las columnas pueden ir cualificadas (`"posts.id"`).
 
 ```sal
 pub = Arel.eq(&"published", &"true")

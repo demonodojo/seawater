@@ -56,6 +56,13 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - Para condiciones compuestas o reutilizables usa `Arel` (`arel.sal`) y `Query.where_arel`, no concatenes SQL ni cadenas de `where`:
   `Arel.and(a, b)`, `Arel.or(a, b)`, `Arel.not(x)`; para un nº variable, `Arel.all(&items)` / `Arel.any(&items)` con
   `items: List[Arel]`. Columnas cualificadas (`"posts.id"`) y `Arel.raw` para fragmentos con `$1`.
+- Columnas y joins van por métodos de `Query`, no dentro del WHERE: `select("a, users.name")` (las simples salen de
+  `t`; los agregados `count(*)`, `sum(views)`… se admiten), `group("published")`, `join(tabla, expr)` / `left_join(tabla, expr)`
+  con el alias igual al nombre de la tabla, y `join_as(tabla, alias, expr)` / `left_join_as` para alias propio (self-joins;
+  la tabla base es siempre `t`). La condición `ON` es un `Arel` (`Arel.cols("posts.user_id", "users.id")`); nombrar la
+  tabla base (`posts.id`) se reescribe al alias `t`. `count`/`pluck`/`all`/`first` incluyen los joins; `delete_all` y
+  `update_all` resuelven los ids con una consulta previa cuando hay joins (dos viajes). El `order` acepta columnas cualificadas.
+- QuestDB no soporta `HAVING`: agrupa con `group` y filtra el resultado (subconsulta o en la app).
 
 ## Mapas de cadenas
 

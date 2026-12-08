@@ -153,6 +153,17 @@ static Arel.like(col: &String, val: &String) -> Arel ! alloc
 static Arel.ilike(col: &String, val: &String) -> Arel ! alloc
     Arel.cmp(col, &"ILIKE", val)
 
+# Comparación entre dos columnas, sin valor: `Arel.cols(&"posts.user_id", &"users.id")`.
+static Arel.col_cmp(a: &String, op: &String, b: &String) -> Arel ! alloc
+    Arel(arel_qual(a) + " " + sw_op_ok(op) + " " + arel_qual(b), List.new[String](), List.new[String]())
+
+static Arel.cols(a: &String, b: &String) -> Arel ! alloc
+    Arel.col_cmp(a, &"=", b)
+
+# Fragmento SQL propio sin parámetros, para condiciones que ya están formadas.
+static Arel.frag(frag: &String) -> Arel ! alloc
+    Arel(frag.clone(), List.new[String](), List.new[String]())
+
 static Arel.is_null(col: &String) -> Arel ! alloc
     Arel(arel_qual(col) + " IS NULL", List.new[String](), List.new[String]())
 

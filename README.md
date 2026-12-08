@@ -25,8 +25,8 @@ miapp/
 | `controller.sal` | `Ctx` (init `Ctx.new`): `.render .param .permit .flash_set .session_set .action_is .wants_json`; la base va aparte (`db: &mut Db`) |
 | `view.sal` | plantillas `{{ x }}`, `{{{ raw }}}`, `{% if/elsif/else/unless/each/render %}`, filtros, layouts |
 | `model.sal` | protocolo `Model` (con `Reflect`) para modelos tipados, `model_all/find/create/update/delete/where`, `db_json_*` (el servidor PGWire devuelve JSON con `to_jsonb`), validaciones (`validate_rules`) |
-| `record.sal` | ORM dinámico: `Query.from(t).where(..).order(..).limit(..).all(db)` y `Record` (`find`, `save`, `changed`, `validates`, `has_many`, `belongs_to`) |
-| `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/raw`, `Arel.and/or/not/all/any`, se añaden con `Query.where_arel` |
+| `record.sal` | ORM dinámico: `Query.from(t).where(..).select(..).join(..).group(..).order(..).limit(..).all(db)` y `Record` (`find`, `save`, `changed`, `validates`, `has_many`, `belongs_to`) |
+| `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/raw`, `Arel.cols/col_cmp/frag`, `Arel.and/or/not/all/any`, se añaden con `Query.where_arel` |
 | `migrate.sal` | `db_migrate`, `db_rollback` con `schema_migrations` |
 | `session.sal` | cookie firmada HMAC-SHA-256, flash, token CSRF |
 | `app.sal` / `server.sal` | pipeline (404/405, estáticos, CSRF, log) y servidor `sw_run()` |
@@ -125,6 +125,9 @@ otros.
 posts = Query.from("posts").where(&"published", &"true").order(&"id DESC").page(1, 20).with_many(&"comments", &"post_id", &"comments").all(&mut db)
 pub = Arel.eq(&"published", &"true")
 Query.from(&"posts").where_arel(&Arel.and(&pub, &Arel.gt(&"views", &"100"))).count(&mut db)
+Query.from(&"posts").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id")).select(&"posts.id, users.name").order(&"users.name").all(&mut db)
+Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
+Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.id")).select(&"posts.id, p.title").all(&mut db)
 p = Record.build(&"posts", &c.permit(&"post", &"title,body"))
 x = p.validates(&"title:presence,length=3..80;slug:unique")
 if p.save(&mut db) == 0
