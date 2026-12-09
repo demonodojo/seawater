@@ -171,6 +171,14 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(jcp.count_distinct(&mut db, &"sw_it_posts.user_id"), 2, 46)
     f = f + ck_int(ua.count_distinct(&mut db, &"user_id"), 2, 47)
 
+    # Condición compuesta reutilizada (la de examples/blog/tasks/arel_demo.sal): los posts
+    # que quedan son 6 (v=1) y 7 (v=2) publicados y 8 (v=3) sin publicar; se inserta el 9
+    # (user 3, v=5, publicado) para que la condición casa exactamente una fila.
+    e = db_exec(&mut db, &"INSERT INTO sw_it_posts (id, user_id, title, views, published, parent_id) VALUES (9, 3, 'nueve', 5, true, 0)")
+    pub_top = Arel.and(&Arel.eq(&"published", &"true"), &Arel.gte(&"views", &"3"))
+    f = f + ck_int(Query.from(&"sw_it_posts").where_arel(&pub_top).count(&mut db), 1, 48)
+    f = f + ck_int(Query.from(&"sw_it_posts").where_arel(&pub_top).count_distinct(&mut db, &"user_id"), 1, 49)
+
     e = db_exec(&mut db, &"DROP TABLE sw_it_posts; DROP TABLE sw_it_users")
     if f == 0
         _w = write_str_fd(1, &"ok\n")

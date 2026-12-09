@@ -164,4 +164,5 @@ agregado y la columna agrupada va sin cualificar ([#19](https://github.com/demon
 `UNION`/`UNION ALL` (`Query.union`/`union_all`) y `= ANY(ARRAY[...])` (`Query.where_any`).
 `DISTINCT ON (...)` no está expuesto porque el servidor lo rechaza
 ([#22](https://github.com/demonodojo/questdb-rust/issues/22)).
-Demostración completa: `examples/blog/tasks/record_demo.sal`.
+Demostración completa: `examples/blog/tasks/record_demo.sal` (ORM) y
+`examples/blog/tasks/arel_demo.sal` (`Arel` reutilizable en varias consultas).

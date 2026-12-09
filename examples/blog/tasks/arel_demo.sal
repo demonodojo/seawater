@@ -1,0 +1,77 @@
+# Demostración de seawater/arel.sal contra QuestDB: sal run tasks/arel_demo.sal
+#
+# Una condición compuesta se define una vez con `Arel` y se reutiliza en varias
+# consultas (`count`, `all`, `pluck`, `distinct`, `union`, `count_distinct`,
+# subconsultas...). Solo se muestra lo que questdb-rust ya ejecuta; lo que el
+# servidor aún rechaza queda en comentarios con su issue.
+import "seawater/record.sal"
+import "io/io.sal"
+
+fn say(s: &String) -> Int ! io, alloc
+    write_str_fd(1, &(str_slice(s, 0, str_len(s)) + "\n"))
+
+fn main() -> Int ! io, alloc
+    db = Db.new()
+    e = db_exec(&mut db, &"DROP TABLE IF EXISTS ad_comments; DROP TABLE IF EXISTS ad_articles; DROP TABLE IF EXISTS ad_users")
+    e = db_exec(&mut db, &"CREATE TABLE ad_users (id bigserial PRIMARY KEY, name text, active boolean DEFAULT true)")
+    e = db_exec(&mut db, &"CREATE TABLE ad_articles (id bigserial PRIMARY KEY, user_id bigint, title text, views bigint DEFAULT 0, published boolean DEFAULT false, parent_id bigint DEFAULT 0)")
+    e = db_exec(&mut db, &"CREATE TABLE ad_comments (id bigserial PRIMARY KEY, article_id bigint, body text)")
+    e = db_exec(&mut db, &"INSERT INTO ad_users (id, name, active) VALUES (1, 'ana', true), (2, 'beto', false), (3, 'carla', true)")
+    e = db_exec(&mut db, &"INSERT INTO ad_articles (id, user_id, title, views, published, parent_id) VALUES (1, 1, 'uno', 10, true, 0), (2, 1, 'dos', 20, false, 1), (3, 2, 'tres', 30, true, 1), (4, 3, 'cuatro', 40, true, 0), (5, 3, 'cinco', 50, false, 4), (6, 1, 'seis', 60, true, 0), (7, 2, 'siete', 70, false, 0)")
+
+    # Condición reutilizable: publicado Y con vistas >= 20. Se pasa por referencia y no se consume.
+    pub_top = Arel.and(&Arel.eq(&"published", &"true"), &Arel.gte(&"views", &"20"))
+
+    x = say(&("1 count=" + int_to_str(Query.from(&"ad_articles").where_arel(&pub_top).count(&mut db)) + " sql=" + Query.from(&"ad_articles").where_arel(&pub_top).to_sql()))
+    x = say(&("2 misma condicion, con orden y limite: pluck=" + Query.from(&"ad_articles").where_arel(&pub_top).order(&"views DESC").limit(1).pluck(&mut db, &"title")))
+    x = say(&("3 count_distinct(user_id)=" + int_to_str(Query.from(&"ad_articles").where_arel(&pub_top).count_distinct(&mut db, &"user_id"))))
+    x = say(&("4 distinct(user_id)=" + Query.from(&"ad_articles").select(&"user_id").where_arel(&pub_top).distinct().order(&"user_id").pluck(&mut db, &"user_id")))
+
+    # OR sobre el bloque acumulado: del usuario 1 o con la condición compuesta.
+    # `or_where_arel` agrupa lo anterior: (user_id = 1 OR (published AND views >= 20)).
+    q_or = Query.from(&"ad_articles").where(&"user_id", &"1").or_where_arel(&pub_top)
+    x = say(&("5 or_where_arel count=" + int_to_str(q_or.count(&mut db)) + " sql=" + q_or.to_sql()))
+
+    # Listas: `in_list` con List[String] y `one_of` con CSV. Lista vacía -> FALSE, nunca IN ().
+    ids = List.new[String]()
+    ids.push("1")
+    ids.push("3")
+    x = say(&("6 in_list=" + int_to_str(Query.from(&"ad_articles").where_arel(&Arel.in_list(&"id", &ids)).count(&mut db)) + " one_of=" + int_to_str(Query.from(&"ad_articles").where_arel(&Arel.one_of(&"id", &"1,3")).count(&mut db)) + " vacia=" + int_to_str(Query.from(&"ad_articles").where_arel(&Arel.one_of(&"id", &"")).count(&mut db))))
+    x = say(&("7 between=" + int_to_str(Query.from(&"ad_articles").where_arel(&Arel.between(&"views", &"20", &"60")).count(&mut db)) + " not_in=" + int_to_str(Query.from(&"ad_articles").where_arel(&Arel.not_in(&"user_id", &"2")).count(&mut db))))
+
+    # `raw_col` tipa el booleano (sin tipar, el servidor rechaza `published = 'false'`).
+    rc = Arel.raw_col(&"published = $1", &"published", &"false")
+    x = say(&("8 raw_col count=" + int_to_str(Query.from(&"ad_articles").where_arel(&rc).count(&mut db)) + " not=" + int_to_str(Query.from(&"ad_articles").where_arel(&Arel.not(&rc)).count(&mut db))))
+
+    # HAVING con agregado en el SELECT y columna agrupada sin cualificar (restricción #19).
+    hq = Query.from(&"ad_articles").select(&"user_id, count(*)").group(&"user_id").having_raw(&"count(*) > $1", &"2")
+    x = say(&("9 having_raw count=" + int_to_str(hq.count(&mut db)) + " sql=" + hq.to_sql()))
+    x = say(&("10 having_arel count=" + int_to_str(Query.from(&"ad_articles").select(&"user_id, count(*)").group(&"user_id").having_arel(&Arel.gte(&"user_id", &"2")).count(&mut db))))
+
+    # UNION / UNION ALL con los parámetros de la segunda consulta renumerados.
+    ua = Query.from(&"ad_articles").select(&"user_id").where_arel(&pub_top).union_all(&Query.from(&"ad_users").select(&"id").where(&"active", &"true"))
+    x = say(&("11 union_all count=" + int_to_str(ua.count(&mut db)) + " sql=" + ua.to_sql()))
+    un = Query.from(&"ad_articles").select(&"user_id").where_arel(&pub_top).union(&Query.from(&"ad_users").select(&"id").where(&"active", &"true"))
+    x = say(&("12 union count=" + int_to_str(un.count(&mut db))))
+
+    # = ANY(ARRAY[...]) reutiliza el binding de `where_in`.
+    x = say(&("13 where_any=" + int_to_str(Query.from(&"ad_articles").where_any(&"user_id", &"1,3").where_arel(&pub_top).count(&mut db))))
+
+    # Subconsultas no correlacionadas y EXISTS.
+    act = Query.from(&"ad_users").select(&"id").where(&"active", &"true")
+    x = say(&("14 in_query=" + int_to_str(Query.from(&"ad_articles").where_arel(&pub_top).where_in_query(&"user_id", &act).count(&mut db)) + " not_in_query=" + int_to_str(Query.from(&"ad_articles").where_not_in_query(&"user_id", &act).count(&mut db))))
+    carla = Query.from(&"ad_users").where(&"name", &"carla")
+    x = say(&("15 exists=" + int_to_str(Query.from(&"ad_articles").where_exists(&carla).count(&mut db)) + " not_exists=" + int_to_str(Query.from(&"ad_articles").where_not_exists(&carla).count(&mut db))))
+
+    # JOIN con columnas cualificadas: el ON solo lleva igualdades; el resto va al WHERE.
+    jq = Query.from(&"ad_articles").join(&"ad_users", &Arel.cols(&"ad_articles.user_id", &"ad_users.id")).select(&"ad_articles.title, ad_users.name").where_arel(&Arel.and(&Arel.eq(&"ad_articles.published", &"true"), &Arel.eq(&"ad_users.active", &"true"))).order(&"ad_articles.id")
+    x = say(&("16 join count=" + int_to_str(jq.count(&mut db)) + " first=" + jq.first(&mut db)))
+
+    # Pendiente en questdb-rust (no se ejecuta todavía):
+    #   - DISTINCT ON (col): el parser lee DISTINCT como columna (#22). Hoy: distinct() + order().
+    #   - Subconsulta correlacionada (referirse a la tabla externa): `constant expected` (#20).
+    #   - HAVING sin agregado en el SELECT o con columna cualificada: se ignora / error (#19).
+    #   - SELECT 1 en tabla derivada y t.* en EXISTS: count y EXISTS generan SQL adaptado (#21).
+
+    e = db_exec(&mut db, &"DROP TABLE ad_comments; DROP TABLE ad_articles; DROP TABLE ad_users")
+    0

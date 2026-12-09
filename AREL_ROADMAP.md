@@ -42,7 +42,8 @@ Además, `Query` expone lo que el servidor ya ejecuta sin necesidad de `Arel`: `
 Pruebas: `tests/sal/test_arel.sal` (84 comprobaciones de SQL y binding) y los casos de
 join de `tests/sal/test_query_join.sal`. La integración real
 (`tests/sal/fixtures/db_it`) cubre INNER/LEFT JOIN, self-join, HAVING, OR, subconsultas,
-`DISTINCT`, `count(DISTINCT col)`, `UNION`/`UNION ALL` y `ANY(ARRAY)`.
+`DISTINCT`, `count(DISTINCT col)`, `UNION`/`UNION ALL`, `ANY(ARRAY)` y la reutilización de una
+condición compuesta. Ejemplo ejecutable: `examples/blog/tasks/arel_demo.sal`.
 
 ## 2. Invariantes (no romper al añadir API)
 
@@ -206,8 +207,8 @@ Bloqueado: la subconsulta correlacionada (referirse a la tabla externa) da `cons
       subconsultas no correlacionadas.
 - [ ] `AGENTS.md`: si la API crece, una línea sobre `in_list` frente a `one_of` (CSV) y
       el uso de `raw_col` para booleanos.
-- [ ] `examples/blog`: un caso real de `Arel` (condición compuesta reutilizada en dos
-      consultas) para que la API se vea fuera de los tests.
+- [x] `examples/blog`: un caso real de `Arel` (condición compuesta reutilizada en dos
+      consultas) para que la API se vea fuera de los tests (`tasks/arel_demo.sal`).
 - [x] `tests/sal/fixtures/db_it`: `having_raw`, `having_arel`, `or_where_arel`,
       `IN`/`NOT IN (SELECT ...)` y `EXISTS`/`NOT EXISTS` contra la base real. El esquema con
       timestamp designado y `PARTITION BY` sigue sin poder crearse hasta
@@ -230,7 +231,7 @@ Bloqueado: la subconsulta correlacionada (referirse a la tabla externa) da `cons
 | 9 | `Arel` para `order`/`select` | 3 | opcional |
 | 10 | Subconsultas / `EXISTS` | 4 | hecho sin correlación (servidor: #20) |
 | 13 | `DISTINCT` / `count(DISTINCT col)` / `UNION` / `ANY(ARRAY)` | 3 | hecho (`DISTINCT ON`: servidor #22) |
-| 11 | Docs y ejemplo | 5 | docs hechas; ejemplo de blog pendiente |
+| 11 | Docs y ejemplo | 5 | hecho (`README`, skill y `arel_demo.sal`) |
 | 12 | Casos nuevos en `db_it` | 5 | hecho |
 
 **Definición de terminado (fases 1, 2, 4 y 5):** API implementada con `static` y estilo sal;

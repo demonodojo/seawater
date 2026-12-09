@@ -66,6 +66,15 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
   `limit(20).offset(40)` da `LIMIT 40, 60`, y `offset(40)` solo da `LIMIT 40, 2147483647`.
 - QuestDB no soporta `HAVING`: agrupa con `group` y filtra el resultado (subconsulta o en la app).
 
+## Arel
+
+- `Arel.in_list(col, &vals)` para listas ya separadas (`List[String]`); `Arel.one_of(col, csv)`
+  es la versión CSV (`"1,2,3"`). La coma solo separa valores, no columnas. Lista vacía →
+  `FALSE` (nunca `IN ()`).
+- Para fragmentos SQL con un valor, usa `Arel.raw_col(frag, col, val)` si conoces la columna:
+  tipa el valor con su tipo (un booleano va como `FALSE`, no como texto, que el servidor rechaza).
+  `Arel.raw` queda para expresiones sin columna conocida (sin tipar).
+
 ## Mapas de cadenas
 
 - Se usa `Kv` (`util.sal`), un `struct` sobre `Dict[String, String]`: `kv.get(&k)`, `kv.set(&k, v)`, `kv.has(&k)`, `kv.remove(&k)`, `kv.len()`, `kv.merge(&otro)`, `kv.clear()`.
