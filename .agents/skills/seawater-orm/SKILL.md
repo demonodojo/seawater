@@ -103,8 +103,10 @@ Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.
 Los valores de un `ON` o de un `where` sobre una columna de la tabla unida se tipan con el esquema de
 esa tabla (se consultan todas las tablas unidas). `count`/`pluck`/`all`/`first` incluyen los joins;
 con joins, `delete_all`/`update_all` resuelven primero los ids y operan por `id IN (...)` (dos viajes).
-QuestDB no soporta `HAVING`: filtra el resultado agrupado con una subconsulta o en la app.
-`questdb-rust` sí admite `DELETE` multirfila con `WHERE`, `UPDATE` y `RETURNING` (lo usan `delete_all`,
+`HAVING` se añade con `having_raw(frag, val)` (agregado o alias, con `$1` en el fragmento) o
+`having_arel(&expr)` (columnas). El servidor solo lo evalúa si el SELECT lleva un agregado y la
+columna agrupada va sin cualificar (`user_id`, no `posts.user_id`).
+`questdb-rust` admite `DELETE` multirfila con `WHERE`, `UPDATE` y `RETURNING` (lo usan `delete_all`,
 `destroy`, `save` y `model_update`), y `BEGIN`/`COMMIT`/`ROLLBACK` por conexión.
 
 `to_sql()` devuelve la consulta con `$n` (inspección sin base de datos); `compile(&schema)` devuelve
@@ -113,8 +115,10 @@ un `Bound` con los literales tipados y solo los parámetros de `where_raw`.
 ### Arel (`arel.sal`)
 
 Condiciones componibles y reutilizables, sin concatenar SQL. Cada expresión es inmutable y se añade
-con `Query.where_arel(&expr)`: `Arel.eq/neq/gt/gte/lt/lte/like/ilike/one_of`, `Arel.is_null/is_not_null`,
-`Arel.raw(frag, val)` (usa `$1` en el fragmento), `Arel.frag(sql)` (fragmento sin parámetros),
+con `Query.where_arel(&expr)` o `Query.or_where_arel(&expr)` (OR del bloque acumulado):
+`Arel.eq/neq/gt/gte/lt/lte/like/ilike/one_of/in_list/not_in/not_in_list/between`,
+`Arel.is_null/is_not_null/always/never`, `Arel.raw(frag, val)` (un `$1` sin tipar),
+`Arel.raw_col(frag, col, val)` (lo tipa; úsalo con booleanos), `Arel.frag(sql)` (sin parámetros),
 `Arel.cols(a, b)` / `Arel.col_cmp(a, op, b)` (columna con columna, para `ON`), `Arel.and(a, b)`,
 `Arel.or(a, b)`, `Arel.not(x)` y `Arel.all(&items)` / `Arel.any(&items)` con `items: List[Arel]`
 (lista vacía: `TRUE`/`FALSE`). Las columnas pueden ir cualificadas (`"posts.id"`).
@@ -122,6 +126,15 @@ con `Query.where_arel(&expr)`: `Arel.eq/neq/gt/gte/lt/lte/like/ilike/one_of`, `A
 ```sal
 pub = Arel.eq(&"published", &"true")
 q = Query.from(&"posts").where_arel(&Arel.and(&pub, &Arel.gt(&"views", &"100")))
+q = Query.from(&"posts").where(&"user_id", &"1").or_where_arel(&Arel.eq(&"user_id", &"2"))
+```
+
+Subconsultas no correlacionadas (la correlacionada no está soportada): `where_in_query(col, &Query)`,
+`where_not_in_query`, `where_exists(&Query)` y `where_not_exists(&Query)`.
+
+```sal
+activos = Query.from(&"users").select(&"id").where(&"active", &"true")
+q = Query.from(&"posts").where_in_query(&"user_id", &activos).count(&mut db)
 ```
 
 ## Record (dinámico)

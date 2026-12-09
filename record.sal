@@ -129,18 +129,21 @@ struct Query
     off: Int
     extras: String
     grp: String
+    hav: String
+    hparams: List[String]
+    hcols: List[String]
 
 static Query.from(table: &String) -> Query ! alloc
-    Query(table.clone(), "", List.new[Arel](), List.new[String](), "", List.new[String](), List.new[String](), "", 0, 0, "", "")
+    Query(table.clone(), "", List.new[Arel](), List.new[String](), "", List.new[String](), List.new[String](), "", 0, 0, "", "", "", List.new[String](), List.new[String]())
 
 # Columnas del SELECT (lista separada por comas). Las simples salen de la tabla base (`t`), las
 # cualificadas de la tabla que se nombre. Sin `select` se devuelve `t.*`.
 method Query.select(&self, cols: &String) -> Query ! alloc
-    Query(self.table.clone(), sw_select_clause(cols, &self.table), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone())
+    Query(self.table.clone(), sw_select_clause(cols, &self.table), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 # Columnas del GROUP BY (lista separada por comas, mismas reglas que `select`).
 method Query.group(&self, cols: &String) -> Query ! alloc
-    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), sw_select_clause(cols, &self.table))
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), sw_select_clause(cols, &self.table), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 # JOIN con alias propio para la tabla unida; así se puede unir dos veces la misma tabla:
 # `Query.from("posts").join_as("posts", "p", &Arel.cols("posts.parent_id", "p.id"))`.
@@ -149,7 +152,7 @@ method Query.join_on_as(&self, kind: &String, table: &String, alias: &String, ex
     js.push(Arel(kind.clone() + " JOIN " + sw_ident(table) + sw_join_alias(alias) + " ON " + sw_rebase(&expr.sql, &self.table), expr.params.clone(), expr.cols.clone()))
     tabs = self.jtabs.clone()
     tabs.push(table.clone())
-    Query(self.table.clone(), self.sel.clone(), js, tabs, self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone())
+    Query(self.table.clone(), self.sel.clone(), js, tabs, self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 method Query.join_on(&self, kind: &String, table: &String, expr: &Arel) -> Query ! alloc
     self.join_on_as(kind, table, table, expr)
@@ -180,7 +183,12 @@ method Query.schema(&self, db: &mut Db) -> Kv ! io, alloc
     sc
 
 method Query.with_cond(&self, cond: String, ps: List[String], cols: List[String]) -> Query ! alloc
-    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), sw_and(&self.conds, &cond), ps, cols, self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone())
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), sw_and(&self.conds, &cond), ps, cols, self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
+
+# Misma mecánica para el HAVING: las condiciones se acumulan con AND y sus parámetros van aparte
+# (se numeran desde 1 dentro de `hav` y se desplazan al emitir la cláusula).
+method Query.with_having(&self, cond: String, ps: List[String], cols: List[String]) -> Query ! alloc
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone(), sw_and(&self.hav, &cond), ps, cols)
 
 method Query.where_op(&self, col: &String, op: &String, val: &String) -> Query ! alloc
     ps = self.params.clone()
@@ -200,6 +208,20 @@ method Query.where_arel(&self, expr: &Arel) -> Query ! alloc
         ps.push(expr.params.get(i).clone())
         cols.push(expr.cols.get(i).clone())
     self.with_cond(arel_shift(&sw_rebase(&expr.sql, &self.table), self.params.len()), ps, cols)
+
+# Añade una expresión como alternativa del bloque de condiciones acumulado: `(conds OR expr)`.
+# Agrupa el acumulado tal cual, sin reordenar: `where("a", ...).or_where_arel(b)` da `(a OR b)`, y tras
+# varios `where` el OR se aplica al AND completo (`(a AND b) OR c`).
+method Query.or_where_arel(&self, expr: &Arel) -> Query ! alloc
+    if str_len(&self.conds) == 0
+        return self.where_arel(expr)
+    ps = self.params.clone()
+    cols = self.pcols.clone()
+    for i in 0..expr.params.len()
+        ps.push(expr.params.get(i).clone())
+        cols.push(expr.cols.get(i).clone())
+    cond = "(" + self.conds.clone() + " OR " + arel_shift(&sw_rebase(&expr.sql, &self.table), self.params.len()) + ")"
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), cond, ps, cols, self.ord.clone(), self.lim, self.off, self.extras.clone(), self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 method Query.where_null(&self, col: &String) -> Query ! alloc
     self.with_cond(sw_qcol(col, &self.table) + " IS NULL", self.params.clone(), self.pcols.clone())
@@ -231,14 +253,60 @@ method Query.where_raw(&self, frag: &String, val: &String) -> Query ! alloc
     k = int_to_str(ps.len())
     self.with_cond("(" + sk_replace_all(frag, &"$1", &("$" + k)) + ")", ps, cols)
 
+# Condición del HAVING (solo tiene sentido con `group`). Con `Arel` se tipan los valores como en
+# `where_arel`; para agregados o alias usa `having_raw`, que numera su `$1`:
+# `having_raw("count(*) > $1", "1")` o `having_raw("n > $1", "1")`.
+method Query.having_arel(&self, expr: &Arel) -> Query ! alloc
+    ps = self.hparams.clone()
+    cols = self.hcols.clone()
+    for i in 0..expr.params.len()
+        ps.push(expr.params.get(i).clone())
+        cols.push(expr.cols.get(i).clone())
+    self.with_having(arel_shift(&sw_rebase(&expr.sql, &self.table), self.hparams.len()), ps, cols)
+
+method Query.having_raw(&self, frag: &String, val: &String) -> Query ! alloc
+    ps = self.hparams.clone()
+    cols = self.hcols.clone()
+    ps.push(val.clone())
+    cols.push("")
+    k = int_to_str(ps.len())
+    self.with_having("(" + sk_replace_all(frag, &"$1", &("$" + k)) + ")", ps, cols)
+
+# Condición que envuelve una subconsulta: `prefix + sub.to_sql() + suffix`, con los parámetros de la
+# subconsulta (joins, where y having) detrás de los del WHERE externo. questdb-rust no admite
+# subconsultas correlacionadas: `sub` no puede referirse a la tabla externa.
+method Query.with_sub(&self, prefix: String, sub_sql: String, sub: &Query, suffix: String) -> Query ! alloc
+    ps = self.params.clone()
+    cols = self.pcols.clone()
+    sp = sub.bind_params()
+    sc = sub.bind_cols()
+    for i in 0..sp.len()
+        ps.push(sp.get(i).clone())
+        cols.push(sc.get(i).clone())
+    self.with_cond(prefix + arel_shift(&sub_sql, self.params.len()) + suffix, ps, cols)
+
+# `col IN (SELECT ...)`.
+method Query.where_in_query(&self, col: &String, sub: &Query) -> Query ! alloc
+    self.with_sub(sw_qcol(col, &self.table) + " IN (", sub.in_sql(), sub, ")")
+
+method Query.where_not_in_query(&self, col: &String, sub: &Query) -> Query ! alloc
+    self.with_sub(sw_qcol(col, &self.table) + " NOT IN (", sub.in_sql(), sub, ")")
+
+# `EXISTS (SELECT ...)`; la subconsulta no puede correlacionarse con la externa.
+method Query.where_exists(&self, sub: &Query) -> Query ! alloc
+    self.with_sub("EXISTS (", sub.exists_sql(), sub, ")")
+
+method Query.where_not_exists(&self, sub: &Query) -> Query ! alloc
+    self.with_sub("NOT EXISTS (", sub.exists_sql(), sub, ")")
+
 method Query.order(&self, spec: &String) -> Query ! alloc
-    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), sw_order_clause(spec, &self.table), self.lim, self.off, self.extras.clone(), self.grp.clone())
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), sw_order_clause(spec, &self.table), self.lim, self.off, self.extras.clone(), self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 method Query.limit(&self, n: Int) -> Query ! alloc
-    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), n, self.off, self.extras.clone(), self.grp.clone())
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), n, self.off, self.extras.clone(), self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 method Query.offset(&self, n: Int) -> Query ! alloc
-    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, n, self.extras.clone(), self.grp.clone())
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, n, self.extras.clone(), self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 # Página 1..n de `per` filas (se recorta a la página 1 y a un tamaño mínimo de 1).
 method Query.page(&self, n: Int, per: Int) -> Query ! alloc
@@ -254,7 +322,7 @@ method Query.add_extra(&self, expr: &String) -> Query ! alloc
     e = self.extras.clone()
     if str_len(&e) > 0
         e = e + ", "
-    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, e + expr, self.grp.clone())
+    Query(self.table.clone(), self.sel.clone(), self.joins.clone(), self.jtabs.clone(), self.conds.clone(), self.params.clone(), self.pcols.clone(), self.ord.clone(), self.lim, self.off, e + expr, self.grp.clone(), self.hav.clone(), self.hparams.clone(), self.hcols.clone())
 
 # Carga las filas hijas de cada fila como array JSON bajo `key` (una sola consulta).
 method Query.with_many(&self, child: &String, fk: &String, key: &String) -> Query ! alloc
@@ -300,13 +368,21 @@ method Query.group_sql(&self) -> String ! alloc
         return ""
     " GROUP BY " + self.grp.clone()
 
-method Query.to_sql(&self) -> String ! alloc
-    sel = "t.*"
-    if str_len(&self.sel) > 0
-        sel = self.sel.clone()
-    if str_len(&self.extras) > 0
-        sel = sel + ", " + self.extras
-    sql = "SELECT " + sel + " FROM " + self.from_sql() + self.where_sql_joined() + self.group_sql() + self.ord
+method Query.having_sql(&self) -> String ! alloc
+    if str_len(&self.hav) == 0
+        return ""
+    " HAVING " + self.hav.clone()
+
+# Igual, con los `$n` del HAVING detrás de los joins y del WHERE.
+method Query.having_sql_joined(&self) -> String ! alloc
+    if str_len(&self.hav) == 0
+        return ""
+    " HAVING " + arel_shift(&self.hav, self.join_count() + self.params.len())
+
+# Construye el SELECT con la lista indicada (`t.*`, `1`, `*`...). Las subconsultas necesitan listas
+# distintas porque questdb-rust no admite `SELECT 1` ni `t.*` en una tabla derivada.
+method Query.build_sql(&self, sel: String) -> String ! alloc
+    sql = "SELECT " + sel + " FROM " + self.from_sql() + self.where_sql_joined() + self.group_sql() + self.having_sql_joined() + self.ord
     # Sin OFFSET: `LIMIT m, n` toma desde la fila m+1 hasta la n (lo que hace questdb-rust).
     if self.lim > 0
         if self.off > 0
@@ -318,19 +394,54 @@ method Query.to_sql(&self) -> String ! alloc
         sql = sql + " LIMIT " + int_to_str(self.off) + ", 2147483647"
     sql
 
-# Compila `sql` con los parámetros en el orden del SQL: primero los de los joins y luego los de las
-# condiciones.
-method Query.bind(&self, schema: &Kv, sql: &String) -> Bound ! alloc
+method Query.to_sql(&self) -> String ! alloc
+    sel = "t.*"
+    if str_len(&self.sel) > 0
+        sel = self.sel.clone()
+    if str_len(&self.extras) > 0
+        sel = sel + ", " + self.extras
+    self.build_sql(sel)
+
+# SQL para un EXISTS: sin `select` usa `1`, que el servidor acepta donde rechaza `t.*`.
+method Query.exists_sql(&self) -> String ! alloc
+    if str_len(&self.sel) == 0
+        return self.build_sql("1")
+    self.to_sql()
+
+# SQL para un IN: sin `select` usa `*` (válido en un IN aunque no en una tabla derivada).
+method Query.in_sql(&self) -> String ! alloc
+    if str_len(&self.sel) == 0
+        return self.build_sql("*")
+    self.to_sql()
+
+
+# Parámetros de la consulta en el orden del SQL: primero los de los joins, luego el WHERE y, por
+# último, el HAVING. Lo usan `bind`, las subconsultas y `count` con GROUP BY.
+method Query.bind_params(&self) -> List[String] ! alloc
     ps = List.new[String]()
-    cs = List.new[String]()
     for j in &self.joins
         for i in 0..j.params.len()
             ps.push(j.params.get(i).clone())
-            cs.push(j.cols.get(i).clone())
     for i in 0..self.params.len()
         ps.push(self.params.get(i).clone())
+    for i in 0..self.hparams.len()
+        ps.push(self.hparams.get(i).clone())
+    ps
+
+method Query.bind_cols(&self) -> List[String] ! alloc
+    cs = List.new[String]()
+    for j in &self.joins
+        for i in 0..j.cols.len()
+            cs.push(j.cols.get(i).clone())
+    for i in 0..self.pcols.len()
         cs.push(self.pcols.get(i).clone())
-    sw_bind_sql(sql, &ps, &cs, schema)
+    for i in 0..self.hcols.len()
+        cs.push(self.hcols.get(i).clone())
+    cs
+
+# Compila `sql` con los parámetros en el orden del SQL.
+method Query.bind(&self, schema: &Kv, sql: &String) -> Bound ! alloc
+    sw_bind_sql(sql, &self.bind_params(), &self.bind_cols(), schema)
 
 # SQL final: cada valor se convierte en un literal del tipo de su columna (booleanos como
 # TRUE/FALSE, números sin comillas, texto entrecomillado). `to_sql()` solo sirve para inspección.
@@ -343,13 +454,22 @@ method Query.compile_where(&self, schema: &Kv) -> Bound ! alloc
 
 # FROM + WHERE compilado (sin SELECT), para count y compañía con los joins incluidos.
 method Query.compile_from(&self, schema: &Kv) -> Bound ! alloc
-    self.bind(schema, &(self.from_sql() + self.where_sql_joined()))
+    ps = List.new[String]()
+    cs = List.new[String]()
+    for j in &self.joins
+        for i in 0..j.params.len()
+            ps.push(j.params.get(i).clone())
+            cs.push(j.cols.get(i).clone())
+    for i in 0..self.params.len()
+        ps.push(self.params.get(i).clone())
+        cs.push(self.pcols.get(i).clone())
+    sw_bind_sql(&(self.from_sql() + self.where_sql_joined()), &ps, &cs, schema)
 
 # Ids de las filas que casan (con sus joins), como lista SQL `1,2,3`; "" si no hay filas.
 # Lo usan delete_all y update_all, que no pueden llevar JOIN: borran/actualizan por id.
 method Query.ids_csv(&self, db: &mut Db) -> String ! io, alloc
     schema = self.schema(db)
-    b = self.bind(&schema, &("SELECT t." + sw_ident(&"id") + " FROM " + self.from_sql() + self.where_sql_joined() + self.group_sql()))
+    b = self.bind(&schema, &("SELECT t." + sw_ident(&"id") + " FROM " + self.from_sql() + self.where_sql_joined() + self.group_sql() + self.having_sql_joined()))
     r = db_query_p(db, &b.sql, &b.params)
     out = ""
     if pg_ok(&r) == 0
@@ -378,9 +498,18 @@ method Query.count(&self, db: &mut Db) -> Int ! io, alloc
     if str_len(&self.grp) == 0
         b = self.compile_from(&schema)
         return sk_parse_int(&db_scalar_p(db, &("SELECT count(*) FROM " + b.sql), &b.params))
-    # Con GROUP BY se cuentan los grupos, no las filas.
-    b = self.bind(&schema, &("SELECT 1 FROM " + self.from_sql() + self.where_sql_joined() + self.group_sql()))
+    # Con GROUP BY se cuentan los grupos, no las filas. La tabla derivada necesita una columna
+    # nombrada (`SELECT 1` y `SELECT *` se rechazan ahí): se usa el SELECT o la primera del GROUP BY.
+    inner_sel = self.count_select()
+    b = self.bind(&schema, &("SELECT " + inner_sel + " FROM " + self.from_sql() + self.where_sql_joined() + self.group_sql() + self.having_sql_joined()))
     sk_parse_int(&db_scalar_p(db, &("SELECT count(*) FROM (" + b.sql + ") g"), &b.params))
+
+# Columna para el SELECT de `count` con GROUP BY: la del SELECT si la hay, o la primera agrupada.
+method Query.count_select(&self) -> String ! alloc
+    if str_len(&self.sel) > 0
+        return self.sel.clone()
+    parts = sk_split_char(&self.grp, 44)
+    sk_trim(parts.get(0)).clone()
 
 method Query.exists(&self, db: &mut Db) -> Int ! io, alloc
     if self.count(db) > 0

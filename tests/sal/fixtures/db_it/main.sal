@@ -124,6 +124,32 @@ fn main() -> Int ! io, alloc
     e = db_rollback_tx(&mut db)
     f = f + ck_int(Query.from(&"sw_it_users").count(&mut db), 3, 31)
 
+    # --- HAVING, OR y subconsultas (lo que questdb-rust ya admite) -------------------------------
+    e = db_exec(&mut db, &"INSERT INTO sw_it_posts (id, user_id, title, views, published, parent_id) VALUES (6, 1, 'a', 1, true, 0), (7, 1, 'b', 2, true, 0), (8, 2, 'c', 3, false, 0)")
+
+    # HAVING con agregado: solo el usuario con más de un post.
+    hq = Query.from(&"sw_it_posts").select(&"user_id, count(*)").group(&"user_id").having_raw(&"count(*) > $1", &"1")
+    f = f + ck_int(hq.count(&mut db), 1, 32)
+    f = f + ck_has(&hq.first(&mut db), &"user_id", 33)
+
+    # HAVING con una columna agrupada: questdb-rust solo lo evalúa si el SELECT lleva un agregado y
+    # la columna va sin cualificar, así que se usa `user_id` (no `sw_it_posts.user_id`).
+    f = f + ck_int(Query.from(&"sw_it_posts").select(&"user_id, count(*)").group(&"user_id").having_arel(&Arel.gte(&"user_id", &"2")).count(&mut db), 1, 34)
+
+    # IN / NOT IN (SELECT ...) con los parámetros de la subconsulta renumerados.
+    active = Query.from(&"sw_it_users").select(&"id").where(&"active", &"true")
+    f = f + ck_int(Query.from(&"sw_it_posts").where_in_query(&"user_id", &active).count(&mut db), 2, 35)
+    f = f + ck_int(Query.from(&"sw_it_posts").where_not_in_query(&"user_id", &active).count(&mut db), 1, 36)
+
+    # EXISTS / NOT EXISTS sin correlación (questdb-rust no soporta la correlacionada).
+    carla = Query.from(&"sw_it_users").where(&"name", &"carla")
+    f = f + ck_int(Query.from(&"sw_it_posts").where_exists(&carla).count(&mut db), 3, 37)
+    nadie = Query.from(&"sw_it_users").where(&"name", &"nadie")
+    f = f + ck_int(Query.from(&"sw_it_posts").where_not_exists(&nadie).count(&mut db), 3, 38)
+
+    # OR sobre el bloque acumulado: los posts del usuario 1 o del 2.
+    f = f + ck_int(Query.from(&"sw_it_posts").where(&"user_id", &"1").or_where_arel(&Arel.eq(&"user_id", &"2")).count(&mut db), 3, 39)
+
     e = db_exec(&mut db, &"DROP TABLE sw_it_posts; DROP TABLE sw_it_users")
     if f == 0
         _w = write_str_fd(1, &"ok\n")

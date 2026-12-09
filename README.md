@@ -26,7 +26,7 @@ miapp/
 | `view.sal` | plantillas `{{ x }}`, `{{{ raw }}}`, `{% if/elsif/else/unless/each/render %}`, filtros, layouts |
 | `model.sal` | protocolo `Model` (con `Reflect`) para modelos tipados, `model_all/find/create/update/delete/where`, `db_json_*` (el servidor PGWire devuelve JSON con `to_jsonb`), validaciones (`validate_rules`) |
 | `record.sal` | ORM dinámico: `Query.from(t).where(..).select(..).join(..).group(..).order(..).limit(..).all(db)` y `Record` (`find`, `save`, `changed`, `validates`, `has_many`, `belongs_to`) |
-| `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/raw`, `Arel.cols/col_cmp/frag`, `Arel.and/or/not/all/any`, se añaden con `Query.where_arel` |
+| `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/in_list/not_in/between`, `Arel.is_null/raw/raw_col/cols/col_cmp/frag`, `Arel.always/never`, `Arel.and/or/not/all/any`; se añaden con `Query.where_arel`/`or_where_arel`/`having_arel` |
 | `migrate.sal` | `db_migrate`, `db_rollback` con `schema_migrations` |
 | `session.sal` | cookie firmada HMAC-SHA-256, flash, token CSRF |
 | `app.sal` / `server.sal` | pipeline (404/405, estáticos, CSRF, log) y servidor `sw_run()` |
@@ -127,6 +127,10 @@ otros.
 posts = Query.from("posts").where(&"published", &"true").order(&"id DESC").page(1, 20).with_many(&"comments", &"post_id", &"comments").all(&mut db)
 pub = Arel.eq(&"published", &"true")
 Query.from(&"posts").where_arel(&Arel.and(&pub, &Arel.gt(&"views", &"100"))).count(&mut db)
+Query.from(&"posts").where(&"user_id", &"1").or_where_arel(&Arel.eq(&"user_id", &"2")).all(&mut db)
+Query.from(&"posts").select(&"published, count(*)").group(&"published").having_raw(&"count(*) > $1", &"1").all(&mut db)
+Query.from(&"posts").where_in_query(&"user_id", &Query.from(&"users").select(&"id").where(&"active", &"true")).count(&mut db)
+Query.from(&"posts").where_exists(&Query.from(&"users").where(&"name", &"ana")).count(&mut db)
 Query.from(&"posts").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id")).select(&"posts.id, users.name").order(&"users.name").all(&mut db)
 Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
 Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.id")).select(&"posts.id, p.title").all(&mut db)
@@ -144,6 +148,12 @@ booleanos `TRUE`/`FALSE`, números sin comillas y texto entrecomillado.
 
 `questdb-rust` admite `DELETE` y `UPDATE` con `WHERE` multirfila, `RETURNING` y transacciones por conexión, así
 que `delete_all`, `destroy`, `save` y `model_update` funcionan con el dialecto PostgreSQL de la demo.
-Su JOIN solo acepta una comparación en el `ON` (`JOIN t a ON a.x = b.y`): las condiciones adicionales van en
-`where`/`where_arel` sobre columnas cualificadas, y el LEFT se emite como `LEFT JOIN` (no `LEFT OUTER JOIN`).
+Su JOIN acepta varias igualdades en el `ON` (`ON a.x = b.y AND a.z = b.w`), pero no otros operadores: las
+demás condiciones van en `where`/`where_arel` sobre columnas cualificadas, y el LEFT se emite como
+`LEFT JOIN` (no `LEFT OUTER JOIN`).
+
+`HAVING` funciona con `having_arel`/`having_raw`, pero el servidor solo lo evalúa si el SELECT lleva un
+agregado y la columna agrupada va sin cualificar ([#19](https://github.com/demonodojo/questdb-rust/issues/19)).
+`IN (SELECT ...)`, `EXISTS` y `NOT EXISTS` admiten subconsultas no correlacionadas
+([#20](https://github.com/demonodojo/questdb-rust/issues/20)).
 Demostración completa: `examples/blog/tasks/record_demo.sal`.

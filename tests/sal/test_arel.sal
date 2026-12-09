@@ -55,6 +55,9 @@ fn main() -> Int ! io, alloc
     x = schema.set(&"published", "boolean")
     x = schema.set(&"title", "text")
     x = schema.set(&"views", "bigint")
+    x = schema.set(&"g", "bigint")
+    x = schema.set(&"active", "boolean")
+    x = schema.set(&"c", "bigint")
     mixed = List.new[Arel]()
     mixed.push(Arel.eq(&"published", &"true"))
     mixed.push(Arel.gt(&"views", &"10"))
@@ -116,4 +119,47 @@ fn main() -> Int ! io, alloc
     aggs.push(Arel.not(&Arel.in_list(&"id", &sites)))
     aggs.push(Arel.is_not_null(&"title"))
     f = f + ck_str(Query.from(&"posts").where_arel(&Arel.all(&aggs)).to_sql(), "SELECT t.* FROM \"posts\" t WHERE (NOT (\"id\" IN ($1)) AND \"title\" IS NOT NULL)", 43)
+
+    # Fase 2.1: OR sobre el bloque acumulado (el AND anterior queda agrupado).
+    f = f + ck_str(Query.from(&"t").where(&"a", &"1").or_where_arel(&Arel.eq(&"b", &"2")).to_sql(), "SELECT t.* FROM \"t\" t WHERE (t.\"a\" = $1 OR \"b\" = $2)", 44)
+    f = f + ck_int(Query.from(&"t").where(&"a", &"1").or_where_arel(&Arel.eq(&"b", &"2")).params.len(), 2, 45)
+    f = f + ck_str(Query.from(&"t").where(&"a", &"1").where(&"b", &"2").or_where_arel(&Arel.eq(&"c", &"3")).to_sql(), "SELECT t.* FROM \"t\" t WHERE (t.\"a\" = $1 AND t.\"b\" = $2 OR \"c\" = $3)", 46)
+    f = f + ck_str(Query.from(&"t").or_where_arel(&Arel.eq(&"b", &"2")).to_sql(), "SELECT t.* FROM \"t\" t WHERE \"b\" = $1", 47)
+
+    # Fase 2.2: HAVING con agregado, alias y parámetros tras el WHERE.
+    hv = Query.from(&"t").select(&"g, count(*)").group(&"g").having_raw(&"count(*) > $1", &"1")
+    f = f + ck_str(hv.to_sql(), "SELECT t.\"g\", count(*) FROM \"t\" t GROUP BY t.\"g\" HAVING (count(*) > $1)", 48)
+    hb = hv.compile(&schema)
+    f = f + ck_str(hb.sql.clone(), "SELECT t.\"g\", count(*) FROM \"t\" t GROUP BY t.\"g\" HAVING (count(*) > $1)", 49)
+    f = f + ck_int(hb.params.len(), 1, 50)
+
+    hw = Query.from(&"t").where(&"published", &"true").group(&"g").having_arel(&Arel.gt(&"g", &"1"))
+    f = f + ck_str(hw.to_sql(), "SELECT t.* FROM \"t\" t WHERE t.\"published\" = $1 GROUP BY t.\"g\" HAVING \"g\" > $2", 51)
+    hc = hw.compile(&schema)
+    f = f + ck_str(hc.sql.clone(), "SELECT t.* FROM \"t\" t WHERE t.\"published\" = TRUE GROUP BY t.\"g\" HAVING \"g\" > 1", 52)
+    f = f + ck_int(hc.params.len(), 0, 53)
+
+    # El HAVING va detrás de joins y WHERE: los parámetros sin tipar se renumeran en ese orden.
+    jh = Query.from(&"posts").join(&"users", &Arel.eq(&"users.active", &"true")).where(&"id", &"7").group(&"id").having_raw(&"count(*) > $1", &"1")
+    jhb = jh.compile(&schema)
+    f = f + ck_str(jhb.sql.clone(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" \"users\" ON \"users\".\"active\" = TRUE WHERE t.\"id\" = 7 GROUP BY t.\"id\" HAVING (count(*) > $1)", 54)
+    f = f + ck_int(jhb.params.len(), 1, 55)
+    f = f + ck_str(jhb.params.get(0).clone(), "1", 56)
+
+    # Fase 4: subconsultas no correlacionadas (IN y EXISTS) con sus parámetros renumerados.
+    sub = Query.from(&"t").select(&"c").where(&"c", &"2")
+    iq = Query.from(&"posts").where(&"published", &"true").where_in_query(&"id", &sub)
+    f = f + ck_str(iq.to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"published\" = $1 AND t.\"id\" IN (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = $2)", 57)
+    f = f + ck_int(iq.params.len(), 2, 58)
+    nq = Query.from(&"posts").where(&"published", &"true").where_not_in_query(&"id", &sub)
+    f = f + ck_str(nq.to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"published\" = $1 AND t.\"id\" NOT IN (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = $2)", 59)
+    f = f + ck_str(Query.from(&"posts").where_exists(&sub).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = $1)", 60)
+    f = f + ck_str(Query.from(&"posts").where(&"a", &"1").where_not_exists(&sub).to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"a\" = $1 AND NOT EXISTS (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = $2)", 61)
+    ib = iq.compile(&schema)
+    f = f + ck_str(ib.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE t.\"published\" = TRUE AND t.\"id\" IN (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = 2)", 62)
+    f = f + ck_int(ib.params.len(), 0, 63)
+
+    # Sin `select`, la subconsulta usa `*` en IN y `1` en EXISTS (lo que el servidor acepta en cada sitio).
+    f = f + ck_str(Query.from(&"posts").where_in_query(&"id", &Query.from(&"u")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"id\" IN (SELECT * FROM \"u\" t)", 64)
+    f = f + ck_str(Query.from(&"posts").where_exists(&Query.from(&"u")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT 1 FROM \"u\" t)", 65)
     f

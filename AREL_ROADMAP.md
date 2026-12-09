@@ -1,7 +1,8 @@
 # Roadmap de Arel
 
-Estado de `arel.sal` y plan para completarlo. Última revisión: 2026-12-08, verificada
-contra el `questdb-rust` del repo (no contra la documentación de QuestDB upstream).
+Estado de `arel.sal` y plan para completarlo. Última revisión: 2026-12-09, verificada
+contra el árbol de trabajo de `questdb-rust` con los arreglos de #1–#5 y #8–#18 (no contra la
+documentación de QuestDB upstream).
 
 `Arel` ya no es un proyecto pendiente: existe, se usa en `Query` y tiene pruebas. Lo que
 sigue es una lista de huecos concretos, ordenados por coste/valor, para cerrarlo.
@@ -20,17 +21,22 @@ struct Arel
 | Condiciones | `Arel.cmp/eq/neq/gt/gte/lt/lte/like/ilike` |
 | Columnas | `Arel.cols(a, b)` (`=`), `Arel.col_cmp(a, op, b)` |
 | Nulos | `Arel.is_null`, `Arel.is_not_null` |
-| Listas | `Arel.one_of(col, csv)` |
-| Crudo | `Arel.frag(sql)` (sin parámetros), `Arel.raw(frag, val)` (un `$1` sin tipar) |
+| Listas | `Arel.one_of(col, csv)`, `Arel.in_list(col, &vals)`, `Arel.not_in`, `Arel.not_in_list` |
+| Rangos | `Arel.between(col, lo, hi)` |
+| Constantes | `Arel.always()`, `Arel.never()` |
+| Crudo | `Arel.frag(sql)` (sin parámetros), `Arel.raw(frag, val)` (un `$1` sin tipar), `Arel.raw_col(frag, col, val)` (lo tipa) |
 | Combinadores | `Arel.all`, `Arel.any`, `Arel.and`, `Arel.or`, `Arel.not` |
 
-Integración: `Query.where_arel(&expr)` (AND) y el `ON` de `join`, `left_join`,
-`join_as`, `left_join_as`. La compilación de parámetros es compartida con `where`
-(`Query.bind` + `sw_bind_sql` + `sw_schema_type`).
+Integración: `Query.where_arel(&expr)` (AND), `Query.or_where_arel(&expr)` (OR del bloque
+acumulado), `Query.having_arel`/`having_raw` y el `ON` de `join`, `left_join`,
+`join_as`, `left_join_as`. Las subconsultas no correlacionadas se añaden con
+`Query.where_in_query`/`where_not_in_query`/`where_exists`/`where_not_exists` (ver fase 4).
+La compilación de parámetros es compartida con `where` (`Query.bind_params`/
+`Query.bind_cols` + `sw_bind_sql` + `sw_schema_type`).
 
-Pruebas: `tests/sal/test_arel.sal` (22 comprobaciones de SQL y binding) y los casos de
+Pruebas: `tests/sal/test_arel.sal` (65 comprobaciones de SQL y binding) y los casos de
 join de `tests/sal/test_query_join.sal`. La integración real
-(`tests/sal/fixtures/db_it`) usa `Arel.cols` en INNER/LEFT JOIN y self-join.
+(`tests/sal/fixtures/db_it`) cubre INNER/LEFT JOIN, self-join, HAVING, OR y subconsultas.
 
 ## 2. Invariantes (no romper al añadir API)
 
@@ -50,27 +56,40 @@ join de `tests/sal/test_query_join.sal`. La integración real
 
 ## 3. Lo que el servidor permite (verificado)
 
-Probado con `psql -p 8813` contra `questdb-rust`. Cada fallo está reportado en
-`demonodojo/questdb-rust`; los números remiten a esos issues.
+Probado con `psql -p 8913` contra el árbol de trabajo de `questdb-rust` que resuelve
+#1–#5 y #8–#18. Cada fallo restante está reportado en `demonodojo/questdb-rust`; los
+números remiten a esos issues.
 
 | Consulta | Resultado | Issue |
 |---|---|---|
-| `WHERE id NOT IN (1,2)` | funciona | — |
-| `WHERE id BETWEEN 1 AND 2` | funciona | — |
+| `WHERE id NOT IN (1,2)` / `BETWEEN 1 AND 2` | funciona | — |
 | `WHERE lower(g) = 'a'` | funciona (fragmento crudo) | — |
-| `GROUP BY g HAVING count(*) > 1` | **error**: `aggregate functions are not allowed in GROUP BY` | [#1](https://github.com/demonodojo/questdb-rust/issues/1) |
-| `GROUP BY g HAVING c > 1` (alias) | se acepta pero **no filtra** (devuelve todas las filas) | [#2](https://github.com/demonodojo/questdb-rust/issues/2) |
-| `FROM (SELECT ...) x` | **error**: `expected identifier near (...)` | [#3](https://github.com/demonodojo/questdb-rust/issues/3) |
-| `WHERE id IN (SELECT ...)` | **error**: `cannot compare LONG with type CURSOR` | [#5](https://github.com/demonodojo/questdb-rust/issues/5) |
-| `JOIN ... ON a AND b` | **error**: solo una comparación en el `ON` | [#4](https://github.com/demonodojo/questdb-rust/issues/4) |
-| `WHERE bool = 'false'` | **error**: `unsupported boolean comparison` (hay que enviar literal sin comillas) | [#8](https://github.com/demonodojo/questdb-rust/issues/8) |
-| `CREATE TABLE ... (x LONG)` / `SYMBOL` | **error**: `unsupported PostgreSQL column type` | [#6](https://github.com/demonodojo/questdb-rust/issues/6) |
-| `CREATE TABLE ... TIMESTAMP(ts) PARTITION BY DAY` | **error**: `unsupported CREATE TABLE clause`; CTAS pide lista de columnas | [#7](https://github.com/demonodojo/questdb-rust/issues/7) |
+| `GROUP BY g HAVING count(*) > 1` (con agregado en el SELECT) | funciona | — |
+| `GROUP BY g HAVING count(*) > 1` (sin agregado en el SELECT) | se **ignora**: devuelve todos los grupos | [#19](https://github.com/demonodojo/questdb-rust/issues/19) |
+| `HAVING t."g" = 2` (columna agrupada cualificada) | **error**: `Invalid column`; sin cualificar (`g = 2`) funciona | [#19](https://github.com/demonodojo/questdb-rust/issues/19) |
+| `FROM (SELECT ...) x` | funciona | — |
+| `SELECT 1` dentro de una tabla derivada | **error**: `SELECT list must name columns or *` | [#21](https://github.com/demonodojo/questdb-rust/issues/21) |
+| `WHERE id IN (SELECT ...)` / `NOT IN` | funciona | — |
+| `EXISTS (SELECT 1 ...)` / `NOT EXISTS` sin correlación | funciona | — |
+| `EXISTS (SELECT t.* ...)` | **error**: `expected identifier near *`; con `SELECT 1` funciona | [#21](https://github.com/demonodojo/questdb-rust/issues/21) |
+| `EXISTS` / `IN (SELECT ...)` correlacionadas | **error**: `constant expected` | [#20](https://github.com/demonodojo/questdb-rust/issues/20) |
+| `JOIN ... ON a = b AND c = d` | funciona (solo igualdades; `<>`/`<` siguen rechazados) | — |
+| `WHERE bool = 'false'` | funciona | — |
+| `SELECT 1` / `SELECT version()` en el nivel superior | funciona | — |
+| `DISTINCT`, `count(DISTINCT ...)`, varios agregados | funcionan | — |
+| `ORDER BY 1`, `OFFSET` sin `LIMIT` | funcionan | — |
+| `UNION` / `UNION ALL` | funcionan | — |
+| `UPDATE SET col = expr`, `INSERT ... SELECT`, `ON CONFLICT` | funcionan | — |
+| `CREATE INDEX`, `TRUNCATE`, `ALTER TABLE RENAME` | funcionan | — |
+| `= ANY(ARRAY[...])` | funciona | — |
+| `CREATE TABLE ... (x LONG)` / `SYMBOL` | funcionan (el issue [#6](https://github.com/demonodojo/questdb-rust/issues/6) sigue abierto) | — |
+| `CREATE TABLE ... TIMESTAMP(ts) PARTITION BY DAY` | **error**: solo `PARTITION BY NONE` | [#7](https://github.com/demonodojo/questdb-rust/issues/7) |
 
-Consecuencia: `HAVING`, subconsultas y `EXISTS` **no se pueden implementar** mientras el
-servidor no los soporte; no son deuda del ORM. `NOT IN` y `BETWEEN` sí. El `ON` compuesto
-y las comparaciones booleanas con literal de texto se evitan en el ORM (condiciones en el
-`WHERE`, `raw_col` para tipar), pero el servidor los rechaza igual.
+Consecuencia: `HAVING` se puede exponer, con las restricciones de #19 (el SELECT debe llevar
+un agregado y las columnas agrupadas van sin cualificar). Las subconsultas y `EXISTS`
+funcionan sin correlación; la correlacionada sigue bloqueada (#20). `count` con GROUP BY
+evita `SELECT 1` en la tabla derivada (#21) usando una columna nombrada. El `ON` compuesto
+admite varias igualdades, no otros operadores.
 
 ## 4. Fases
 
@@ -120,26 +139,29 @@ valores, no columnas.
 - `Arel.not` sobre `in_list` mantiene la numeración.
 - `sal test` en verde; sin cambios de comportamiento en lo existente.
 
-### Fase 2 — `Query` (solo lo que el servidor admite)
+### Fase 2 — `Query` (hecha)
 
-**2.1 `Query.or_where_arel(&expr)`**
+**2.1 `Query.or_where_arel(&expr)` — hecha**
 ```sal
 Query.from(&"posts").where(&"a", &"1").or_where_arel(&Arel.eq(&"b", &"2"))
 # WHERE (t."a" = $1 OR "b" = $2)
 ```
-Implementación: si no hay `conds`, delega en `where_arel`; si hay, envuelve
-`"(" + conds + " OR " + expr_renumerado + ")"` y concatena params/cols. La renumeración
-usa `arel_shift(expr, self.params.len())` como `where_arel`; el desplazamiento por joins
-sigue en `where_sql_joined`, así que ambos órdenes son consistentes.
-Semántica de asociatividad: `or_where_arel` siempre agrupa el acumulado, no reordena
-(`a AND b OR c` → `(a AND b) OR c`); documentarlo.
+Si no hay `conds`, delega en `where_arel`; si hay, envuelve `"(" + conds + " OR " +
+expr_renumerado + ")"` y concatena params/cols. La renumeración usa
+`arel_shift(expr, self.params.len())` como `where_arel`; el desplazamiento por joins sigue en
+`where_sql_joined`. Semántica: agrupa el acumulado, no reordena (`a AND b OR c`).
+Casos 44–47 de `test_arel.sal` y check 39 de `db_it`.
 
-**2.2 `having` — descartado por el servidor ([#1](https://github.com/demonodojo/questdb-rust/issues/1), [#2](https://github.com/demonodojo/questdb-rust/issues/2))**
-No implementar `having_arel` ni un campo `hav` en `Query`: `HAVING` con agregado da error
-y con alias no filtra (§3). Alternativas (filtro en memoria, reescribir a subconsulta)
-tampoco están disponibles. Cuando `questdb-rust` lo soporte, el diseño es:
-campo `hav: String` + `hparams`/`hcols`, cláusula tras `group_sql`, parámetros después de
-los de `where`, y tocar `Query.bind`/`sw_bind_sql` a la vez.
+**2.2 `HAVING` — hecha, con restricciones del servidor**
+`Query` gana `hav`, `hparams` y `hcols`; `having_arel(&expr)` tipa sus valores como
+`where_arel` y `having_raw(frag, val)` numera un `$1` sin tipar, para agregados y alias:
+`having_raw("count(*) > $1", "1")`. Orden de parámetros: joins → WHERE → HAVING.
+
+Restricciones de questdb-rust ([#19](https://github.com/demonodojo/questdb-rust/issues/19)):
+el HAVING solo se evalúa si el SELECT lleva un agregado, y una columna agrupada debe ir sin
+cualificar (`user_id`, no `sw_it_posts.user_id`). `count()` con GROUP BY no puede usar
+`SELECT 1` en la tabla derivada ([#21](https://github.com/demonodojo/questdb-rust/issues/21)):
+usa las columnas del SELECT o la primera del GROUP BY.
 
 ### Fase 3 — proyección y orden (opcional, bajo valor)
 
@@ -149,31 +171,35 @@ proyección (`Arel.asc/desc`, `Arel.count/sum`) obligaría a un segundo tipo o a
 saneada que ya existe. Propuesta: no hacerlo salvo necesidad real; si aparece, empezar por
 `Arel.desc(col) -> String` (una especificación de `order`, no una expresión).
 
-### Fase 4 — subconsultas y `EXISTS`
+### Fase 4 — subconsultas y `EXISTS` (hecha sin correlación)
 
-Bloqueado por [#3](https://github.com/demonodojo/questdb-rust/issues/3) (tablas derivadas),
-[#5](https://github.com/demonodojo/questdb-rust/issues/5) (`IN (SELECT ...)`) y
-[#14](https://github.com/demonodojo/questdb-rust/issues/14) (`EXISTS`): el parser
-acepta el `IN` pero trata la subconsulta como `CURSOR`. No diseñar hasta que el servidor lo
-ejecute. Candidatos si alguna vez funciona: `Arel.exists(&Query)`,
-`Arel.in_query(col, &Query)`.
+`Query` expone `where_in_query`, `where_not_in_query`, `where_exists` y `where_not_exists`.
+No están en `Arel` porque `Query` vive en `record.sal`, que ya importa `arel.sal` (el import
+inverso sería circular). Los parámetros de la subconsulta van detrás de los del WHERE externo
+(`Query.bind_params`) y sus `$n` se renumeran con `arel_shift`.
+
+`IN`/`NOT IN (SELECT ...)` aceptan la subconsulta completa (joins, WHERE, GROUP BY, HAVING y
+LIMIT). `EXISTS` usa `SELECT 1` cuando la subconsulta no fija `select`, porque el servidor
+rechaza `t.*` ahí ([#21](https://github.com/demonodojo/questdb-rust/issues/21)); `IN` usa `*`
+en ese caso.
+
+Bloqueado: la subconsulta correlacionada (referirse a la tabla externa) da `constant expected`
+([#20](https://github.com/demonodojo/questdb-rust/issues/20)). No se emula.
 
 ### Fase 5 — documentación, ejemplo e integración
 
-- [ ] `README.md`: ampliar la fila de `arel.sal` con `in_list`, `not_in`, `between`,
-      `raw_col`; añadir un ejemplo de `or_where_arel` cuando exista.
-- [ ] `.agents/skills/seawater-orm/SKILL.md`: misma lista y nota de que `HAVING` no es
-      posible en este servidor.
+- [x] `README.md`: fila de `arel.sal` con la API actual y ejemplo de `or_where_arel`/
+      `having_raw`.
+- [x] `.agents/skills/seawater-orm/SKILL.md`: misma lista, `HAVING` con sus restricciones y
+      subconsultas no correlacionadas.
 - [ ] `AGENTS.md`: si la API crece, una línea sobre `in_list` frente a `one_of` (CSV) y
       el uso de `raw_col` para booleanos.
 - [ ] `examples/blog`: un caso real de `Arel` (condición compuesta reutilizada en dos
       consultas) para que la API se vea fuera de los tests.
-- [ ] `tests/sal/fixtures/db_it`: extender con `not_in`, `between` y `raw_col` booleano
-      contra la base real, que es donde se destapan los fallos de tipado. El esquema real
-      (timestamp designado y `PARTITION BY`) sigue sin poder crearse hasta
-      [#6](https://github.com/demonodojo/questdb-rust/issues/6) y
-      [#7](https://github.com/demonodojo/questdb-rust/issues/7); hasta entonces la fixture
-      usa tablas simples.
+- [x] `tests/sal/fixtures/db_it`: `having_raw`, `having_arel`, `or_where_arel`,
+      `IN`/`NOT IN (SELECT ...)` y `EXISTS`/`NOT EXISTS` contra la base real. El esquema con
+      timestamp designado y `PARTITION BY` sigue sin poder crearse hasta
+      [#7](https://github.com/demonodojo/questdb-rust/issues/7); la fixture usa tablas simples.
 - [ ] `tests/sal/test_arel.sal` pasa a ser la referencia de la API; mantener el
       identificador numérico de cada `ck_*` secuencial.
 
@@ -187,18 +213,21 @@ ejecute. Candidatos si alguna vez funciona: `Arel.exists(&Query)`,
 | 4 | `always` / `never` | 1.4 | hecho |
 | 5 | `raw_col` (tipado) | 1.5 | hecho |
 | 6 | `one_of` con CSV vacío → `FALSE` | 1.6 | hecho |
-| 7 | `or_where_arel` | 2.1 | pendiente |
-| 8 | `having_arel` | 2.2 | descartado (servidor: #1, #2) |
+| 7 | `or_where_arel` | 2.1 | hecho |
+| 8 | `having_arel` / `having_raw` | 2.2 | hecho (servidor: #19) |
 | 9 | `Arel` para `order`/`select` | 3 | opcional |
-| 10 | Subconsultas / `EXISTS` | 4 | bloqueado (servidor: #3, #5, #14) |
-| 11 | Docs y ejemplo | 5 | pendiente |
-| 12 | Casos nuevos en `db_it` | 5 | pendiente |
+| 10 | Subconsultas / `EXISTS` | 4 | hecho sin correlación (servidor: #20) |
+| 11 | Docs y ejemplo | 5 | docs hechas; ejemplo de blog pendiente |
+| 12 | Casos nuevos en `db_it` | 5 | hecho |
 
-**Definición de terminado (fases 1, 2.1 y 5):** API implementada con `static` y estilo sal;
+**Definición de terminado (fases 1, 2, 4 y 5):** API implementada con `static` y estilo sal;
 casos unitarios de SQL y binding; casos de integración contra `questdb-rust`; docs
 actualizadas; `sal test` y `tests/sal/db_integration.sh` en verde.
 
 ## 6. Deuda menor (no bloquea)
+
+- `count()` con GROUP BY y `where_exists` generan SQL adaptado al servidor (`count_select`,
+  `exists_sql`); cuando se resuelvan #19 y #21 se pueden simplificar.
 
 - `arel_qual`, `arel_bare` y `arel_shift` son `fn` libres; podrían ser `static Arel.qual`
   etc. siguiendo AGENTS.md, pero `arel_shift` es genérico sobre SQL y se comparte con
