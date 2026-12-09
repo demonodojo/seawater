@@ -150,6 +150,27 @@ fn main() -> Int ! io, alloc
     # OR sobre el bloque acumulado: los posts del usuario 1 o del 2.
     f = f + ck_int(Query.from(&"sw_it_posts").where(&"user_id", &"1").or_where_arel(&Arel.eq(&"user_id", &"2")).count(&mut db), 3, 39)
 
+    # --- DISTINCT, UNION y ANY(ARRAY) ----------------------------------------------------------
+    # UNION ALL suma las filas de ambas ramas; UNION elimina las repetidas (el id 1 sale en las dos).
+    ua = Query.from(&"sw_it_posts").select(&"user_id").where(&"published", &"true").union_all(&Query.from(&"sw_it_users").select(&"id").where(&"active", &"true"))
+    f = f + ck_int(ua.count(&mut db), 4, 40)
+    un = Query.from(&"sw_it_posts").select(&"user_id").where(&"published", &"true").union(&Query.from(&"sw_it_users").select(&"id").where(&"active", &"true"))
+    f = f + ck_int(un.count(&mut db), 2, 41)
+
+    # DISTINCT colapsa los user_id repetidos (1,1,2 -> 1,2).
+    dis = Query.from(&"sw_it_posts").select(&"user_id").distinct().order(&"user_id")
+    f = f + ck_str(dis.pluck(&mut db, &"user_id"), "[1,2]", 42)
+
+    # ANY(ARRAY) es equivalente a IN sobre las mismas filas.
+    f = f + ck_int(Query.from(&"sw_it_posts").where_any(&"id", &"6,8").count(&mut db), 2, 43)
+    f = f + ck_int(Query.from(&"sw_it_posts").where(&"published", &"true").where_any(&"user_id", &"1,2").count(&mut db), 2, 44)
+
+    # count(DISTINCT col): valores distintos no nulos, con WHERE, joins y sobre un UNION.
+    f = f + ck_int(Query.from(&"sw_it_posts").where(&"published", &"true").count_distinct(&mut db, &"user_id"), 1, 45)
+    jcp = Query.from(&"sw_it_posts").join(&"sw_it_users", &Arel.cols(&"sw_it_posts.user_id", &"sw_it_users.id"))
+    f = f + ck_int(jcp.count_distinct(&mut db, &"sw_it_posts.user_id"), 2, 46)
+    f = f + ck_int(ua.count_distinct(&mut db, &"user_id"), 2, 47)
+
     e = db_exec(&mut db, &"DROP TABLE sw_it_posts; DROP TABLE sw_it_users")
     if f == 0
         _w = write_str_fd(1, &"ok\n")

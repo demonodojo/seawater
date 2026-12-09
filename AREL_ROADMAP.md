@@ -34,9 +34,15 @@ acumulado), `Query.having_arel`/`having_raw` y el `ON` de `join`, `left_join`,
 La compilación de parámetros es compartida con `where` (`Query.bind_params`/
 `Query.bind_cols` + `sw_bind_sql` + `sw_schema_type`).
 
-Pruebas: `tests/sal/test_arel.sal` (65 comprobaciones de SQL y binding) y los casos de
+Además, `Query` expone lo que el servidor ya ejecuta sin necesidad de `Arel`: `distinct()`,
+`count_distinct(db, col)` (`count(DISTINCT col)`), `union(&Query)`/`union_all(&Query)` y
+`where_any(col, csv)` (`= ANY(ARRAY[...])`). `DISTINCT ON` no se expone: el servidor lo rechaza
+(issue [#22](https://github.com/demonodojo/questdb-rust/issues/22)).
+
+Pruebas: `tests/sal/test_arel.sal` (84 comprobaciones de SQL y binding) y los casos de
 join de `tests/sal/test_query_join.sal`. La integración real
-(`tests/sal/fixtures/db_it`) cubre INNER/LEFT JOIN, self-join, HAVING, OR y subconsultas.
+(`tests/sal/fixtures/db_it`) cubre INNER/LEFT JOIN, self-join, HAVING, OR, subconsultas,
+`DISTINCT`, `count(DISTINCT col)`, `UNION`/`UNION ALL` y `ANY(ARRAY)`.
 
 ## 2. Invariantes (no romper al añadir API)
 
@@ -48,7 +54,7 @@ join de `tests/sal/test_query_join.sal`. La integración real
 4. **Identificadores y operadores saneados:** columnas por `arel_qual`/`sw_ident`,
    operadores por `sw_op_ok`. Un identificador inválido se degrada a
    `"invalid_identifier"`; no se lanza error.
-5. **Orden de parámetros de `Query`:** joins → `where` → (`having`, si existiera). Si se
+5. **Orden de parámetros de `Query`:** joins → `where` → `having` → `union`. Si se
    añade una cláusula nueva hay que tocar a la vez `Query.bind`, `where_sql_joined` y
    `sw_bind_sql`; un desajuste envía literales del tipo equivocado.
 6. **Estilo sal:** `static`/`method` antes que `fn`; `match` para etiquetas fijas; `Kv`;
@@ -77,6 +83,7 @@ números remiten a esos issues.
 | `WHERE bool = 'false'` | funciona | — |
 | `SELECT 1` / `SELECT version()` en el nivel superior | funciona | — |
 | `DISTINCT`, `count(DISTINCT ...)`, varios agregados | funcionan | — |
+| `DISTINCT ON (...)` | **error**: `unknown column distinct` | [#22](https://github.com/demonodojo/questdb-rust/issues/22) |
 | `ORDER BY 1`, `OFFSET` sin `LIMIT` | funcionan | — |
 | `UNION` / `UNION ALL` | funcionan | — |
 | `UPDATE SET col = expr`, `INSERT ... SELECT`, `ON CONFLICT` | funcionan | — |
@@ -163,7 +170,12 @@ cualificar (`user_id`, no `sw_it_posts.user_id`). `count()` con GROUP BY no pued
 `SELECT 1` en la tabla derivada ([#21](https://github.com/demonodojo/questdb-rust/issues/21)):
 usa las columnas del SELECT o la primera del GROUP BY.
 
-### Fase 3 — proyección y orden (opcional, bajo valor)
+### Fase 3 — proyección y orden (opcional, bajo valor; `DISTINCT` hecho)
+
+`Query.distinct()` marca el SELECT como `DISTINCT`, y `union`/`union_all` añaden otra
+consulta al final con sus parámetros detrás (los `$n` se renumeran con `arel_shift` y
+`count` cuenta las filas del resultado combinado). `where_any` reutiliza el binding de
+`where_in` para emitir `= ANY(ARRAY[$1,$2])`.
 
 Hoy `select`, `group` y `order` reciben cadenas (`"users.name DESC"`). Un Arel de
 proyección (`Arel.asc/desc`, `Arel.count/sum`) obligaría a un segundo tipo o a reutilizar
@@ -217,6 +229,7 @@ Bloqueado: la subconsulta correlacionada (referirse a la tabla externa) da `cons
 | 8 | `having_arel` / `having_raw` | 2.2 | hecho (servidor: #19) |
 | 9 | `Arel` para `order`/`select` | 3 | opcional |
 | 10 | Subconsultas / `EXISTS` | 4 | hecho sin correlación (servidor: #20) |
+| 13 | `DISTINCT` / `count(DISTINCT col)` / `UNION` / `ANY(ARRAY)` | 3 | hecho (`DISTINCT ON`: servidor #22) |
 | 11 | Docs y ejemplo | 5 | docs hechas; ejemplo de blog pendiente |
 | 12 | Casos nuevos en `db_it` | 5 | hecho |
 

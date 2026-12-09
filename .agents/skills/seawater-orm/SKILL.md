@@ -58,11 +58,23 @@ sql  = q.to_sql()                # inspección sin base de datos
 ```
 
 Métodos: `where`, `where_op(col, op, val)`, `where_null`, `where_not_null`, `where_in(col, "1,2,3")`,
-`where_raw("lower(a) = lower($1)", val)`, `order`, `limit`, `offset`, `page(n, per)`, `select(cols)`,
-`group(cols)`, `join(table, expr)`, `left_join(table, expr)`, `join_as(table, alias, expr)`,
+`where_any(col, "1,2,3")` (`= ANY(ARRAY[...])`), `where_raw("lower(a) = lower($1)", val)`, `order`,
+`limit`, `offset`, `page(n, per)`, `select(cols)`, `distinct`, `group(cols)`, `union(&Query)`,
+`union_all(&Query)`, `join(table, expr)`, `left_join(table, expr)`, `join_as(table, alias, expr)`,
 `left_join_as(table, alias, expr)`, `with_many(child, fk, key)`, `with_one(parent, fk, key)`,
-`add_extra(expr)`, `all`, `first`, `count`, `exists`, `pluck(db, col)`, `delete_all`, `update_all(db, kv)`.
+`add_extra(expr)`, `all`, `first`, `count`, `count_distinct(db, col)`, `exists`, `pluck(db, col)`,
+`delete_all`, `update_all(db, kv)`.
 Un `op` no permitido se convierte en `=`.
+
+`distinct` aplica `SELECT DISTINCT` a la proyección y `union`/`union_all` añaden la otra consulta al
+final (sus parámetros van detrás; el `order`/`limit` de la primera consulta se aplican al resultado
+combinado y `count` cuenta las filas del UNION). `delete_all`/`update_all` operan sobre la consulta base.
+
+`count_distinct(db, col)` cuenta los valores distintos no nulos de `col` (`count(DISTINCT col)`), con
+los joins y el WHERE de la consulta; con UNION cuenta sobre el resultado combinado. Ignora `select`,
+`group`, `having` y `order` (para contar por grupo usa `select("g, count(distinct c)").group("g")`).
+`DISTINCT ON (...)` no está disponible: el servidor lo rechaza
+([#22](https://github.com/demonodojo/questdb-rust/issues/22)).
 
 `limit`/`offset`/`page` se emiten como el `LIMIT m, n` de questdb-rust (desde la fila `m+1` hasta la `n`,
 sin `OFFSET`): `limit(20).offset(40)` genera `LIMIT 40, 60`; `offset(40)` solo genera `LIMIT 40, 2147483647`.

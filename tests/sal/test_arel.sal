@@ -162,4 +162,42 @@ fn main() -> Int ! io, alloc
     # Sin `select`, la subconsulta usa `*` en IN y `1` en EXISTS (lo que el servidor acepta en cada sitio).
     f = f + ck_str(Query.from(&"posts").where_in_query(&"id", &Query.from(&"u")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"id\" IN (SELECT * FROM \"u\" t)", 64)
     f = f + ck_str(Query.from(&"posts").where_exists(&Query.from(&"u")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT 1 FROM \"u\" t)", 65)
+
+    # DISTINCT: se aplica a la proyección y no depende del orden de `select`/`distinct`.
+    f = f + ck_str(Query.from(&"t").select(&"c").distinct().to_sql(), "SELECT DISTINCT t.\"c\" FROM \"t\" t", 66)
+    f = f + ck_str(Query.from(&"t").distinct().to_sql(), "SELECT DISTINCT t.* FROM \"t\" t", 67)
+    f = f + ck_str(Query.from(&"t").distinct().select(&"c").to_sql(), "SELECT DISTINCT t.\"c\" FROM \"t\" t", 68)
+
+    # UNION / UNION ALL: los parámetros de la segunda consulta van detrás de los de la primera.
+    left = Query.from(&"t").select(&"id").where(&"c", &"1")
+    right = Query.from(&"u").select(&"id").where(&"c", &"2")
+    un = left.union(&right)
+    f = f + ck_str(un.to_sql(), "SELECT t.\"id\" FROM \"t\" t WHERE t.\"c\" = $1 UNION SELECT t.\"id\" FROM \"u\" t WHERE t.\"c\" = $2", 69)
+    f = f + ck_int(un.bind_params().len(), 2, 70)
+    f = f + ck_str(un.bind_params().get(1).clone(), "2", 71)
+    f = f + ck_str(left.union_all(&right).to_sql(), "SELECT t.\"id\" FROM \"t\" t WHERE t.\"c\" = $1 UNION ALL SELECT t.\"id\" FROM \"u\" t WHERE t.\"c\" = $2", 72)
+
+    # Con joins, la numeración de la segunda consulta arranca tras los parámetros del ON.
+    uj = Query.from(&"posts").join(&"users", &Arel.eq(&"users.active", &"true")).select(&"posts.id").union(&right)
+    f = f + ck_str(uj.to_sql(), "SELECT \"t\".\"id\" FROM \"posts\" t INNER JOIN \"users\" \"users\" ON \"users\".\"active\" = $1 UNION SELECT t.\"id\" FROM \"u\" t WHERE t.\"c\" = $2", 73)
+    uc = un.compile(&schema)
+    f = f + ck_str(uc.sql.clone(), "SELECT t.\"id\" FROM \"t\" t WHERE t.\"c\" = 1 UNION SELECT t.\"id\" FROM \"u\" t WHERE t.\"c\" = 2", 74)
+    f = f + ck_int(uc.params.len(), 0, 75)
+
+    # ANY(ARRAY): mismo binding que `where_in`.
+    f = f + ck_str(Query.from(&"t").where_any(&"id", &"1,2").to_sql(), "SELECT t.* FROM \"t\" t WHERE t.\"id\" = ANY(ARRAY[$1,$2])", 76)
+    f = f + ck_int(Query.from(&"t").where_any(&"id", &"1,2").params.len(), 2, 77)
+    ab = Query.from(&"t").where_any(&"id", &"1,2").compile(&schema)
+    f = f + ck_str(ab.sql.clone(), "SELECT t.* FROM \"t\" t WHERE t.\"id\" = ANY(ARRAY[1,2])", 78)
+    f = f + ck_int(ab.params.len(), 0, 79)
+
+    # count(DISTINCT col): SQL propio, con los joins y el WHERE de la consulta (el GROUP BY no entra).
+    f = f + ck_str(Query.from(&"t").count_distinct_sql(&"c"), "SELECT count(DISTINCT t.\"c\") FROM \"t\" t", 80)
+    f = f + ck_str(Query.from(&"posts").where(&"published", &"true").count_distinct_sql(&"user_id"), "SELECT count(DISTINCT t.\"user_id\") FROM \"posts\" t WHERE t.\"published\" = $1", 81)
+    cdj = Query.from(&"posts").join(&"users", &Arel.eq(&"users.active", &"true")).count_distinct_sql(&"posts.user_id")
+    f = f + ck_str(cdj, "SELECT count(DISTINCT \"t\".\"user_id\") FROM \"posts\" t INNER JOIN \"users\" \"users\" ON \"users\".\"active\" = $1", 82)
+    cdq = Query.from(&"posts").where(&"published", &"true")
+    cdb = cdq.bind(&schema, &cdq.count_distinct_sql(&"user_id"))
+    f = f + ck_str(cdb.sql.clone(), "SELECT count(DISTINCT t.\"user_id\") FROM \"posts\" t WHERE t.\"published\" = TRUE", 83)
+    f = f + ck_int(cdb.params.len(), 0, 84)
     f

@@ -131,6 +131,10 @@ Query.from(&"posts").where(&"user_id", &"1").or_where_arel(&Arel.eq(&"user_id", 
 Query.from(&"posts").select(&"published, count(*)").group(&"published").having_raw(&"count(*) > $1", &"1").all(&mut db)
 Query.from(&"posts").where_in_query(&"user_id", &Query.from(&"users").select(&"id").where(&"active", &"true")).count(&mut db)
 Query.from(&"posts").where_exists(&Query.from(&"users").where(&"name", &"ana")).count(&mut db)
+Query.from(&"posts").select(&"published").distinct().order(&"published").all(&mut db)
+Query.from(&"posts").select(&"id").where(&"published", &"true").union_all(&Query.from(&"drafts").select(&"id")).order(&"id").all(&mut db)
+Query.from(&"posts").where_any(&"id", &"1,2,3").count(&mut db)
+Query.from(&"posts").where(&"published", &"true").count_distinct(&mut db, &"user_id")   # count(DISTINCT user_id)
 Query.from(&"posts").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id")).select(&"posts.id, users.name").order(&"users.name").all(&mut db)
 Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
 Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.id")).select(&"posts.id, p.title").all(&mut db)
@@ -155,5 +159,9 @@ demás condiciones van en `where`/`where_arel` sobre columnas cualificadas, y el
 `HAVING` funciona con `having_arel`/`having_raw`, pero el servidor solo lo evalúa si el SELECT lleva un
 agregado y la columna agrupada va sin cualificar ([#19](https://github.com/demonodojo/questdb-rust/issues/19)).
 `IN (SELECT ...)`, `EXISTS` y `NOT EXISTS` admiten subconsultas no correlacionadas
-([#20](https://github.com/demonodojo/questdb-rust/issues/20)).
+([#20](https://github.com/demonodojo/questdb-rust/issues/20)). También funcionan `DISTINCT` (`Query.distinct`),
+`count(DISTINCT col)` (`Query.count_distinct`, o en el SELECT como `count(distinct col)`),
+`UNION`/`UNION ALL` (`Query.union`/`union_all`) y `= ANY(ARRAY[...])` (`Query.where_any`).
+`DISTINCT ON (...)` no está expuesto porque el servidor lo rechaza
+([#22](https://github.com/demonodojo/questdb-rust/issues/22)).
 Demostración completa: `examples/blog/tasks/record_demo.sal`.
