@@ -164,25 +164,63 @@ static Arel.cols(a: &String, b: &String) -> Arel ! alloc
 static Arel.frag(frag: &String) -> Arel ! alloc
     Arel(frag.clone(), List.new[String](), List.new[String]())
 
+# Condición constante. Se llaman `always`/`never` porque `true`/`false` son literales del lenguaje.
+static Arel.always() -> Arel ! alloc
+    Arel("TRUE", List.new[String](), List.new[String]())
+
+static Arel.never() -> Arel ! alloc
+    Arel("FALSE", List.new[String](), List.new[String]())
+
 static Arel.is_null(col: &String) -> Arel ! alloc
     Arel(arel_qual(col) + " IS NULL", List.new[String](), List.new[String]())
 
 static Arel.is_not_null(col: &String) -> Arel ! alloc
     Arel(arel_qual(col) + " IS NOT NULL", List.new[String](), List.new[String]())
 
-# `col IN (a,b,c)` con los valores separados por comas.
-static Arel.one_of(col: &String, csv: &String) -> Arel ! alloc
-    vals = sk_split_char(csv, 44)
+# `col IN ($1,$2,...)`, un parámetro por valor. Lista vacía -> `FALSE` (nunca un `IN ()` inválido).
+static Arel.in_list(col: &String, vals: &List[String]) -> Arel ! alloc
+    if vals.len() == 0
+        return Arel.never()
     ps = List.new[String]()
     cs = List.new[String]()
     holders = ""
-    for i in 0..vals.len()
-        ps.push(sk_trim(vals.get(i)))
+    i = 0
+    for v in vals
+        ps.push(sk_trim(v))
         cs.push(arel_bare(col))
         if i > 0
             holders = holders + ","
         holders = holders + "$" + int_to_str(i + 1)
+        i = i + 1
     Arel(arel_qual(col) + " IN (" + holders + ")", ps, cs)
+
+# `col IN (a,b,c)` con los valores separados por comas. La coma solo separa valores, no columnas;
+# para una lista de valores ya separada usa `in_list`. CSV vacío -> `FALSE`.
+static Arel.one_of(col: &String, csv: &String) -> Arel ! alloc
+    if str_len(&sk_trim(csv)) == 0
+        return Arel.never()
+    vals = sk_split_char(csv, 44)
+    Arel.in_list(col, &vals)
+
+# `col NOT IN (...)`; lista vacía -> `TRUE` (ningún valor excluido).
+static Arel.not_in_list(col: &String, vals: &List[String]) -> Arel ! alloc
+    if vals.len() == 0
+        return Arel.always()
+    Arel.not(&Arel.in_list(col, vals))
+
+static Arel.not_in(col: &String, csv: &String) -> Arel ! alloc
+    vals = sk_split_char(csv, 44)
+    Arel.not_in_list(col, &vals)
+
+# `col BETWEEN $1 AND $2`.
+static Arel.between(col: &String, lo: &String, hi: &String) -> Arel ! alloc
+    ps = List.new[String]()
+    ps.push(lo.clone())
+    ps.push(hi.clone())
+    cs = List.new[String]()
+    cs.push(arel_bare(col))
+    cs.push(arel_bare(col))
+    Arel(arel_qual(col) + " BETWEEN $1 AND $2", ps, cs)
 
 # Fragmento SQL propio con un valor: usa `$1` dentro del fragmento, p. ej.
 # `Arel.raw(&"lower(title) = lower($1)", &"X")`. El valor va parametrizado sin tipar.
@@ -191,6 +229,16 @@ static Arel.raw(frag: &String, val: &String) -> Arel ! alloc
     ps.push(val.clone())
     cs = List.new[String]()
     cs.push("")
+    Arel("(" + frag + ")", ps, cs)
+
+# Igual que `raw`, pero tipa el valor con `col`: `Arel.raw_col(&"published = $1", &"published", &"false")`
+# compila el booleano como literal (`published = FALSE`) en vez de enviarlo como texto, que el
+# servidor rechaza con `unsupported boolean comparison`.
+static Arel.raw_col(frag: &String, col: &String, val: &String) -> Arel ! alloc
+    ps = List.new[String]()
+    ps.push(val.clone())
+    cs = List.new[String]()
+    cs.push(arel_bare(col))
     Arel("(" + frag + ")", ps, cs)
 
 # Conjunción; lista vacía -> TRUE.

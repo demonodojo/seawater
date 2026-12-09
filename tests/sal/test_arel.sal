@@ -69,4 +69,51 @@ fn main() -> Int ! io, alloc
     rb = Query.from(&"posts").where(&"title", &"x").where_arel(&Arel.all(&raw_mixed)).compile(&schema)
     f = f + ck_str(rb.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE t.\"title\" = 'x' AND ((lower(title) = lower($1)) AND \"id\" = 7)", 22)
     f = f + ck_int(rb.params.len(), 1, 23)
+
+    # Fase 1: listas, rangos y constantes.
+    ids = List.new[String]()
+    ids.push("1")
+    ids.push(" 2")
+    inl = Arel.in_list(&"posts.id", &ids)
+    f = f + ck_str(Query.from(&"posts").where_arel(&inl).to_sql(), "SELECT t.* FROM \"posts\" t WHERE \"t\".\"id\" IN ($1,$2)", 24)
+    f = f + ck_int(inl.params.len(), 2, 25)
+    f = f + ck_str(inl.cols.get(1).clone(), "id", 26)
+
+    none = List.new[String]()
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.in_list(&"id", &none)).to_sql(), "SELECT t.* FROM \"posts\" t WHERE FALSE", 27)
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.one_of(&"id", &"")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE FALSE", 28)
+
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.not_in_list(&"id", &ids)).to_sql(), "SELECT t.* FROM \"posts\" t WHERE NOT (\"id\" IN ($1,$2))", 29)
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.not_in(&"id", &"1,2")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE NOT (\"id\" IN ($1,$2))", 30)
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.not_in_list(&"id", &none)).to_sql(), "SELECT t.* FROM \"posts\" t WHERE TRUE", 31)
+
+    bt = Arel.between(&"views", &"1", &"10")
+    f = f + ck_str(Query.from(&"posts").where_arel(&bt).to_sql(), "SELECT t.* FROM \"posts\" t WHERE \"views\" BETWEEN $1 AND $2", 32)
+    f = f + ck_int(bt.params.len(), 2, 33)
+    f = f + ck_str(bt.cols.get(0).clone(), "views", 34)
+    f = f + ck_str(bt.cols.get(1).clone(), "views", 35)
+
+    f = f + ck_str(Query.from(&"t").where_arel(&Arel.always()).to_sql(), "SELECT t.* FROM \"t\" t WHERE TRUE", 36)
+    f = f + ck_str(Query.from(&"t").where_arel(&Arel.never()).to_sql(), "SELECT t.* FROM \"t\" t WHERE FALSE", 37)
+
+    # `raw_col` tipa el valor con la columna: el booleano deja de enviarse como texto.
+    rc = Arel.raw_col(&"published = $1", &"published", &"false")
+    f = f + ck_str(rc.cols.get(0).clone(), "published", 38)
+    f = f + ck_str(Query.from(&"t").where_arel(&rc).to_sql(), "SELECT t.* FROM \"t\" t WHERE (published = $1)", 39)
+    rcb = Query.from(&"posts").where_arel(&rc).compile(&schema)
+    f = f + ck_str(rcb.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE (published = FALSE)", 40)
+    f = f + ck_int(rcb.params.len(), 0, 41)
+
+    # La renumeración respeta los `$n` de una lista al combinarla.
+    combo = List.new[Arel]()
+    combo.push(Arel.eq(&"a", &"1"))
+    combo.push(Arel.in_list(&"b", &ids))
+    f = f + ck_str(Query.from(&"t").where_arel(&Arel.all(&combo)).to_sql(), "SELECT t.* FROM \"t\" t WHERE (\"a\" = $1 AND \"b\" IN ($2,$3))", 42)
+
+    sites = List.new[String]()
+    sites.push("9")
+    aggs = List.new[Arel]()
+    aggs.push(Arel.not(&Arel.in_list(&"id", &sites)))
+    aggs.push(Arel.is_not_null(&"title"))
+    f = f + ck_str(Query.from(&"posts").where_arel(&Arel.all(&aggs)).to_sql(), "SELECT t.* FROM \"posts\" t WHERE (NOT (\"id\" IN ($1)) AND \"title\" IS NOT NULL)", 43)
     f
