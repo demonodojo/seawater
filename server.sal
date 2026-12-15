@@ -4,10 +4,12 @@
 #   fn app_routes() -> Routes ! alloc                       # la tabla de rutas (router)
 #   fn app_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc   # destino -> función
 #
-# Concurrencia: cada petición se atiende en un hilo nuevo. Los hilos de sal tienen ámbito (se unen antes
-# de que mueran los valores que prestan), así que `sw_serve` acepta hasta SEAWATER_CONCURRENCY conexiones
-# (8 por defecto), lanza un hilo por cada una y los une al acabar la tanda. Cada hilo tiene su propio
-# `Db`, que conecta a QuestDB la primera vez que consulta y se cierra al terminar la petición.
+# Concurrencia: `sw_serve` lanza SEAWATER_CONCURRENCY hilos (8 por defecto) que viven mientras vive el
+# servidor. Cada uno acepta conexiones del mismo socket y atiende cada una de principio a fin, así que una
+# conexión lenta solo ocupa su hilo y las demás siguen entrando por los otros. Los hilos de sal tienen
+# ámbito (se unen antes de que mueran los valores que prestan): por eso el grupo es fijo y no hay un hilo
+# por petición. Cada petición tiene su propio `Db`, que conecta a QuestDB la primera vez que consulta y
+# se cierra al terminar.
 #
 # Entorno: PORT (3000), SEAWATER_ENV (development|production|test), SECRET_KEY_BASE (obligatoria en
 # producción), SEAWATER_VIEWS (app/views), SEAWATER_PUBLIC (public), SEAWATER_CONCURRENCY (8). Escucha
@@ -130,19 +132,24 @@ fn sw_request(cfd: Int, routes: &Routes, secret: &String) -> Int ! io, alloc
     w = close_fd(cfd)
     0
 
-# Acepta hasta `left` conexiones y atiende cada una en un hilo nuevo. La recursión mantiene vivos los
-# hilos de la tanda (`join` al volver); un `accept` sin conexiones cierra la tanda, para no acumular
-# esperas. Devuelve cuántas conexiones atendió.
-fn sw_accept_batch(lfd: Int, routes: &Routes, secret: &String, left: Int) -> Int ! io, alloc
+# Un hilo del grupo: acepta conexiones y atiende cada una antes de aceptar la siguiente. Todos los hilos
+# esperan en el mismo socket y el kernel da cada conexión a uno solo. `tcp_accept` devuelve el propio
+# socket (o un error) cuando vence el plazo sin conexiones: se vuelve a esperar.
+fn sw_worker(lfd: Int, routes: &Routes, secret: &String) -> Int ! io, alloc
+    while 1 == 1
+        cfd = tcp_accept(lfd, 1000)
+        if cfd >= 0
+            if cfd != lfd
+                x = sw_request(cfd, routes, secret)
+    0
+
+# Lanza `left` hilos del grupo. La recursión mantiene vivos los hilos ya lanzados mientras lanza los
+# siguientes; los `join` no vuelven porque los hilos no terminan.
+fn sw_spawn_workers(lfd: Int, routes: &Routes, secret: &String, left: Int) -> Int ! io, alloc
     if left <= 0
         return 0
-    cfd = tcp_accept(lfd, 1000)
-    if cfd < 0
-        return 0
-    if cfd == lfd
-        return 0
-    t = Thread.spawn(sw_request, cfd, routes, secret)
-    n = sw_accept_batch(lfd, routes, secret, left - 1)
+    t = Thread.spawn(sw_worker, lfd, routes, secret)
+    n = sw_spawn_workers(lfd, routes, secret, left - 1)
     x = t.join()
     n + 1
 
@@ -160,9 +167,8 @@ fn sw_serve(port: Int) -> Int ! io, alloc
     if lfd < 0
         x = write_str_fd(2, &("no se pudo escuchar en el puerto " + int_to_str(port) + "\n"))
         return 1
-    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env().to_str() + ", " + int_to_str(conc) + " hilos por tanda)\n"))
-    while 1 == 1
-        n = sw_accept_batch(lfd, &routes, &secret, conc)
+    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env().to_str() + ", " + int_to_str(conc) + " hilos)\n"))
+    n = sw_spawn_workers(lfd, &routes, &secret, conc)
     0
 
 fn http_send(fd: Int, data: &String) -> Int ! io, alloc
