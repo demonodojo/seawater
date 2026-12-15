@@ -17,6 +17,13 @@ fn exercise() -> Int ! io, alloc
             x = write_str_fd(2, &("respuesta inesperada: " + out + "\n"))
             return 1
         i = i + 1
+    # La cabecera se lee fuera de la arena de la petición (`sw_request`): lo que reserve tiene que
+    # liberarse uno a uno.
+    head = "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 12"
+    for j in 0..20
+        if req_content_length(&head) != 12
+            x = write_str_fd(2, &"Content-Length mal leído\n")
+            return 1
     0
 
 fn main() -> Int ! io, alloc

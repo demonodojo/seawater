@@ -75,12 +75,22 @@ fn sw_read_request(fd: Int, timeout_ms: Int, max_body: Int) -> String ! io, allo
         return ""
     acc
 
+# Recorre las cabeceras por posiciones, sin `sk_split_lines`: corre fuera de la arena de la petición y
+# las cadenas de una `List[String]` que devuelve una función no se liberan (sal: un `List.new` que es el
+# valor de retorno pierde la marca de dueño), así que cada petición perdía una cadena por línea.
 fn req_content_length(head: &String) -> Int ! alloc
-    lines = sk_split_lines(head)
-    for i in 1..lines.len()
-        l = sk_lower(lines.get(i))
+    n = str_len(head)
+    start = sk_index_of(head, &"\n") + 1
+    if start <= 0
+        return 0
+    while start < n
+        e = sk_index_from(head, &"\n", start)
+        if e < 0
+            e = n
+        l = sk_lower(&str_slice(head, start, e))
         if sk_starts_with(&l, &"content-length:") != 0
             return sk_parse_int(&sk_trim(&str_slice(&l, 15, str_len(&l))))
+        start = e + 1
     0
 
 fn sw_respond(c: &mut Ctx, public: &String, routes: &Routes, db: &mut Db) -> Response ! io, alloc
