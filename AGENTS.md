@@ -94,6 +94,8 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 
 ## Pruebas
 
+- CI: `.github/workflows/ci.yml` usa SAL v0.9.1 y QuestDB-Rust fijados a commits, comprueba los lockfiles, ejecuta `sal test`, la integración obligatoria y compila el blog y sus tareas. `SEAWATER_REQUIRE_DB=1` impide omitir la integración cuando no hay base.
+
 - Usar el compilador actual: `sal/target/debug/sal` (el de `~/.cargo/bin` es antiguo y no tiene `sal test`).
 - `sal install && sal test` en la raíz. Los tests viven en `tests/sal/test_*.sal` y devuelven el número de fallos como código de salida.
 - Para probar contra QuestDB: `examples/blog` (`docker compose up -d --wait`, `DATABASE_URL=questdb://admin:quest@127.0.0.1:55433/qdb`). El compose construye `questdb-rust` (`QUESTDB_RUST_DIR`, por defecto `../../../questdb-rust`) y expone PGWire en `55433`.

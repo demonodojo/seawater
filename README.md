@@ -78,6 +78,8 @@ seawater generate model|controller ...
 
 ## Tests
 
+GitHub Actions ejecuta `.github/workflows/ci.yml` en cada PR y push a `main`, con SAL v0.9.1 y una revisión fija de QuestDB-Rust. Compila el framework y el ejemplo, ejecuta `sal test` (incluidos generadores e instrumentación) y exige una integración real con la base (`SEAWATER_REQUIRE_DB=1`).
+
 `sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline, generadores). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`; para el compilador de `test_instrument.sal` se puede fijar `SAL_BIN`.
 
 `test_instrument.sal` compila `tests/sal/fixtures/leak_app` con `--instrument`, ejecuta 20 peticiones completas y falla si aparece cualquier evento (`LEAK`, `OOB`…) o queda memoria viva (usa `SAL_INSTRUMENT_STRICT=1`).
