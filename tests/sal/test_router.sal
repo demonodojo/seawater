@@ -36,8 +36,8 @@ fn main() -> Int ! io, alloc
 
     raw = "POST /posts/3?x=1 HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 38\r\nCookie: a=1; b=2\r\n\r\npost%5Btitle%5D=Hi+there&_method=patch"
     q = Request.new(raw)
-    f = f + ck_str(q.method, "PATCH", 30)
-    f = f + ck_str(q.path, "/posts/3", 31)
+    f = f + ck_str(q.method.clone(), "PATCH", 30)
+    f = f + ck_str(q.path.clone(), "/posts/3", 31)
     f = f + ck_str(q.param(&"x"), "1", 32)
     f = f + ck_str(q.param2(&"post", &"title"), "Hi there", 33)
     f = f + ck_str(q.cookie(&"b"), "2", 34)
