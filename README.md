@@ -66,6 +66,7 @@ seawater generate model|controller ...
 
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater` (el resolutor de sal usa la raíz).
   `pgsal` es el cliente PostgreSQL Wire; el servidor es `questdb-rust` (puerto `8812` por defecto).
+  Se fija `pgsal = 0.2.0` y `salkit = 0.2.1` mediante dependencias Git; `sal install` descarga las releases sin necesitar clones vecinos. Usa un compilador SAL compatible con 0.9 y con las funcionalidades de seawater (`Reflect`, `@arena`).
 - sal no tiene valores de función: el despacho `controlador#acción` es un `match` en `app_dispatch` (las apps antiguas usan `if c.controller_is(...)`).
 - `sw_serve` lanza `SEAWATER_CONCURRENCY` hilos (8 por defecto) que aceptan conexiones del mismo socket
   mientras vive el servidor: una conexión lenta solo ocupa su hilo. Cada petición abre su propia conexión

@@ -34,7 +34,7 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 ## Convenciones del proyecto
 
 - Los módulos son planos en la raíz (`router.sal`, `view.sal`, `record.sal`…) y las apps los importan como `seawater/<módulo>.sal`.
-- Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater`.
+- Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater`. Fija las dependencias Git de `pgsal` a `=0.2.0` y `salkit` a `=0.2.1`, igual que la raíz y el generador. Usa los métodos de `PgResult` (`is_ok`, `error`, `rows`, `get`, `affected`), no los accesores obsoletos `pg_*`. `pg_close` consume la conexión.
 - sal no tiene funciones como valores: el despacho `controlador#acción` es un `match` sobre `c.controller` / `c.action` en `app_dispatch` → `<ctrl>_dispatch` (los generadores lo emiten así; `if c.controller_is(...)` sigue en apps antiguas).
 
 ## Controladores: `c: &Ctx` / `c: &mut Ctx` y `db: &mut Db`

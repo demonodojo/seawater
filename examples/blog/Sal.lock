@@ -1,1 +1,11 @@
-package = []
+[[package]]
+name = "pgsal"
+version = "0.2.0"
+git = "https://github.com/demonodojo/pgsal.git"
+rev = "a584b1fe796611bd004a6caffc56c98eda9511e5"
+
+[[package]]
+name = "salkit"
+version = "0.2.1"
+git = "https://github.com/demonodojo/salkit.git"
+rev = "f752a926fe24256f304d93874e321e26d21482a8"
