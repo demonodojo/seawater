@@ -33,7 +33,7 @@ fn main() -> Int ! io, alloc
     body = "authenticity_token=" + c.csrf.clone()
     raw = "POST /posts HTTP/1.1\r\nHost: x\r\nCookie: " + ck + "\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + int_to_str(str_len(&body)) + "\r\n\r\n" + body
     c5 = Ctx.new(&raw, &routes, &"k", &"v")
-    f = f + ck_str(c5.csrf.clone(), c.csrf, 10)
+    f = f + ck_str(c5.csrf.clone(), c.csrf.clone(), 10)
     f = f + ck_int(sw_pre(&c5, &"tests/sal/views", &routes).status, 0, 11)
     # cookie manipulada: se descarta la sesión
     c6 = Ctx.new(&raw, &routes, &"otra-clave", &"v")

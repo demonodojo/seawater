@@ -7,6 +7,7 @@
 # - si ya escucha QuestDB en 127.0.0.1:55433 (el compose de examples/blog), se usa esa.
 # - si hay docker y el código de questdb-rust, se levanta un compose aislado (proyecto seawater-it).
 # - si no hay ninguna de las anteriores, se omite la prueba (imprime "ok (omitido: ...)").
+# - SEAWATER_REQUIRE_DB=1 convierte cualquier omisión en un fallo (obligatorio en CI).
 set -uo pipefail
 exec 2>&1
 
@@ -42,6 +43,10 @@ if [ -z "$url" ]; then
   elif command -v docker >/dev/null 2>&1; then
     qdir="${QUESTDB_RUST_DIR:-$ROOT/../questdb-rust}"
     if [ ! -f "$qdir/Dockerfile" ]; then
+      if [ "${SEAWATER_REQUIRE_DB:-0}" = "1" ]; then
+        echo "FAIL db_integration: QuestDB requerido pero no disponible en $qdir"
+        exit 1
+      fi
       echo "ok (omitido: no hay SEAWATER_DB_URL/DATABASE_URL ni código de questdb-rust en $qdir)"
       exit 0
     fi
@@ -53,6 +58,10 @@ if [ -z "$url" ]; then
     COMPOSE_STARTED=1
     url="questdb://admin:quest@127.0.0.1:55433/qdb"
   else
+    if [ "${SEAWATER_REQUIRE_DB:-0}" = "1" ]; then
+      echo "FAIL db_integration: QuestDB requerido pero no disponible"
+      exit 1
+    fi
     echo "ok (omitido: sin SEAWATER_DB_URL/DATABASE_URL, sin questdb escuchando en 55433 y sin docker)"
     exit 0
   fi

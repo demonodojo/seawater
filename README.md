@@ -66,6 +66,7 @@ seawater generate model|controller ...
 
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater` (el resolutor de sal usa la raíz).
   `pgsal` es el cliente PostgreSQL Wire; el servidor es `questdb-rust` (puerto `8812` por defecto).
+  Se fija `pgsal = 0.2.0` y `salkit = 0.2.1` mediante dependencias Git; `sal install` descarga las releases sin necesitar clones vecinos. Usa un compilador SAL compatible con 0.9 y con las funcionalidades de seawater (`Reflect`, `@arena`).
 - sal no tiene valores de función: el despacho `controlador#acción` es un `match` en `app_dispatch` (las apps antiguas usan `if c.controller_is(...)`).
 - `sw_serve` lanza `SEAWATER_CONCURRENCY` hilos (8 por defecto) que aceptan conexiones del mismo socket
   mientras vive el servidor: una conexión lenta solo ocupa su hilo. Cada petición abre su propia conexión
@@ -76,6 +77,8 @@ seawater generate model|controller ...
 - Propiedad: move por defecto, `&`/`&mut` y `.clone()`. Leer un campo `String` por valor (`p = c.req.path`) lo mueve.
 
 ## Tests
+
+GitHub Actions ejecuta `.github/workflows/ci.yml` en cada PR y push a `main`, con SAL v0.9.1 y una revisión fija de QuestDB-Rust. Compila el framework y el ejemplo, ejecuta `sal test` (incluidos generadores e instrumentación) y exige una integración real con la base (`SEAWATER_REQUIRE_DB=1`).
 
 `sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline, generadores). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`; para el compilador de `test_instrument.sal` se puede fijar `SAL_BIN`.
 

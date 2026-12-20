@@ -24,8 +24,8 @@ version = "0.1.0"
 [dependencies]
 io = { std = "io" }
 reflect = { std = "reflect" }
-salkit = { path = "$FW/../salkit" }
-pgsal = { path = "$FW/../pgsal" }
+salkit = { git = "https://github.com/demonodojo/salkit.git", version = "=0.2.1" }
+pgsal = { git = "https://github.com/demonodojo/pgsal.git", version = "=0.2.0" }
 seawater = { path = "$FW" }
 TOML
     printf 'import "seawater/server.sal"\n\nfn main() -> Int ! io, alloc\n    sw_run()\n' > main.sal

@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: SAL tests and QuestDB integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SAL_BIN: ${{ github.workspace }}/sal/target/release/sal
+      QUESTDB_RUST_DIR: ${{ github.workspace }}/questdb-rust
+      SEAWATER_DB_URL: questdb://admin:quest@127.0.0.1:55433/qdb
+      SEAWATER_REQUIRE_DB: "1"
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+        working-directory: seawater
+    steps:
+      - name: Checkout seawater
+        uses: actions/checkout@v4
+        with:
+          path: seawater
+          persist-credentials: false
+
+      - name: Checkout SAL v0.9.1
+        uses: actions/checkout@v4
+        with:
+          repository: demonodojo/sal
+          ref: 7734fe600acf19b59d6a21be9d771c43b8923632
+          path: sal
+          persist-credentials: false
+
+      - name: Checkout QuestDB-Rust
+        uses: actions/checkout@v4
+        with:
+          repository: demonodojo/questdb-rust
+          ref: 4fb5ef419d30676120532a72907ee86372d8a1d9
+          path: questdb-rust
+          persist-credentials: false
+
+      - name: Install compiler dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build SAL compiler
+        working-directory: sal
+        run: cargo build --locked --release --bin sal --bin standard
+
+      - name: Install seawater dependencies
+        run: |
+          "$SAL_BIN" install
+          git diff --exit-code -- Sal.lock
+
+      - name: Start QuestDB-Rust
+        run: docker compose -p seawater-ci -f examples/blog/docker-compose.yml up -d --build --wait --wait-timeout 120
+
+      - name: Run framework tests
+        run: '"$SAL_BIN" test'
+
+      - name: Verify database integration explicitly
+        run: bash tests/sal/db_integration.sh
+
+      - name: Build example application
+        working-directory: seawater/examples/blog
+        run: |
+          "$SAL_BIN" install
+          git diff --exit-code -- Sal.lock
+          "$SAL_BIN" build main.sal -o target/app
+          "$SAL_BIN" build tasks/migrate.sal -o target/migrate
+          "$SAL_BIN" build tasks/rollback.sal -o target/rollback
+
+      - name: QuestDB logs
+        if: failure()
+        run: docker compose -p seawater-ci -f examples/blog/docker-compose.yml logs --no-color
+
+      - name: Stop QuestDB-Rust
+        if: always()
+        run: docker compose -p seawater-ci -f examples/blog/docker-compose.yml down -v --remove-orphans

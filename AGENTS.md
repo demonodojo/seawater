@@ -34,7 +34,7 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 ## Convenciones del proyecto
 
 - Los módulos son planos en la raíz (`router.sal`, `view.sal`, `record.sal`…) y las apps los importan como `seawater/<módulo>.sal`.
-- Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater`.
+- Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater`. Fija las dependencias Git de `pgsal` a `=0.2.0` y `salkit` a `=0.2.1`, igual que la raíz y el generador. Usa los métodos de `PgResult` (`is_ok`, `error`, `rows`, `get`, `affected`), no los accesores obsoletos `pg_*`. `pg_close` consume la conexión.
 - sal no tiene funciones como valores: el despacho `controlador#acción` es un `match` sobre `c.controller` / `c.action` en `app_dispatch` → `<ctrl>_dispatch` (los generadores lo emiten así; `if c.controller_is(...)` sigue en apps antiguas).
 
 ## Controladores: `c: &Ctx` / `c: &mut Ctx` y `db: &mut Db`
@@ -93,6 +93,8 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - Evita nombrar una variable como el módulo del que sale el tipo (`post`, `session`): el calificador implícito gana y `post.persisted()` falla con "not exported". Usa `rec`, `sess`…
 
 ## Pruebas
+
+- CI: `.github/workflows/ci.yml` usa SAL v0.9.1 y QuestDB-Rust fijados a commits, comprueba los lockfiles, ejecuta `sal test`, la integración obligatoria y compila el blog y sus tareas. `SEAWATER_REQUIRE_DB=1` impide omitir la integración cuando no hay base.
 
 - Usar el compilador actual: `sal/target/debug/sal` (el de `~/.cargo/bin` es antiguo y no tiene `sal test`).
 - `sal install && sal test` en la raíz. Los tests viven en `tests/sal/test_*.sal` y devuelven el número de fallos como código de salida.

@@ -133,14 +133,16 @@ fn db_ensure(db: &mut Db) -> Int ! io, alloc
 
 fn db_disconnect(db: &mut Db) -> Int ! io, alloc
     if db.conn.fd >= 0
-        x = pg_close(&db.conn)
+        # Transferir el fd a la conexión que consume pg_close e invalidar el Db.
+        c = PgConn(db.conn.fd, "")
         db.conn = PgConn(0 - 1, "")
+        x = pg_close(c)
     1
 
 # Marca la conexión como caída si el error es de transporte.
 fn db_check(db: &mut Db, r: PgResult) -> PgResult ! io, alloc
-    if pg_ok(&r) == 0
-        e = pg_error(&r)
+    if r.is_ok() == 0
+        e = r.error()
         x = db_set_error(db, e.clone())
         if str_eq(&e, &"conexión cerrada") != 0
             db.conn = PgConn(0 - 1, "")
@@ -163,28 +165,28 @@ fn db_query_p(db: &mut Db, sql: &String, ps: &List[String]) -> PgResult ! io, al
 # Ejecuta una sentencia sin resultado. "" si fue bien, si no el error.
 fn db_exec(db: &mut Db, sql: &String) -> String ! io, alloc
     r = db_query(db, sql)
-    if pg_ok(&r) != 0
+    if r.is_ok() != 0
         ""
     else
-        pg_error(&r)
+        r.error()
 
 fn db_exec_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
     r = db_query_p(db, sql, ps)
-    if pg_ok(&r) != 0
+    if r.is_ok() != 0
         ""
     else
-        pg_error(&r)
+        r.error()
 
 # ---------------------------------------------------------------- JSON desde SQL
 
 # '[ {...}, ... ]' con todas las filas de `sql`.
 fn db_json_all_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
     r = db_query_p(db, &("SELECT coalesce(jsonb_agg(t), '[]'::jsonb)::text FROM (" + sql + ") t"), ps)
-    if pg_ok(&r) == 0
+    if r.is_ok() == 0
         return "[]"
-    if pg_rows(&r) == 0
+    if r.rows() == 0
         return "[]"
-    pg_get(&r, 0, 0)
+    r.get(0, 0)
 
 fn db_json_all(db: &mut Db, sql: &String) -> String ! io, alloc
     db_json_all_p(db, sql, &List.new[String]())
@@ -192,11 +194,11 @@ fn db_json_all(db: &mut Db, sql: &String) -> String ! io, alloc
 # '{...}' con la primera fila, o "" si no hay.
 fn db_json_one_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
     r = db_query_p(db, &("SELECT to_jsonb(t)::text FROM (" + sql + ") t LIMIT 1"), ps)
-    if pg_ok(&r) == 0
+    if r.is_ok() == 0
         return ""
-    if pg_rows(&r) == 0
+    if r.rows() == 0
         return ""
-    pg_get(&r, 0, 0)
+    r.get(0, 0)
 
 fn db_json_one(db: &mut Db, sql: &String) -> String ! io, alloc
     db_json_one_p(db, sql, &List.new[String]())
@@ -204,11 +206,11 @@ fn db_json_one(db: &mut Db, sql: &String) -> String ! io, alloc
 # Un único valor escalar como texto ("" si no hay).
 fn db_scalar_p(db: &mut Db, sql: &String, ps: &List[String]) -> String ! io, alloc
     r = db_query_p(db, sql, ps)
-    if pg_ok(&r) == 0
+    if r.is_ok() == 0
         return ""
-    if pg_rows(&r) == 0
+    if r.rows() == 0
         return ""
-    pg_get(&r, 0, 0)
+    r.get(0, 0)
 
 # ---------------------------------------------------------------- CRUD
 
@@ -564,11 +566,11 @@ fn model_create(db: &mut Db, table: &String, attrs: &Kv) -> String ! io, alloc
     else
         ins = "INSERT INTO " + sw_ident(table) + " (" + cols + ") VALUES (" + vals + ") RETURNING *"
     r = db_query(db, &("WITH ins AS (" + ins + ") SELECT to_jsonb(ins)::text FROM ins"))
-    if pg_ok(&r) == 0
+    if r.is_ok() == 0
         return ""
-    if pg_rows(&r) == 0
+    if r.rows() == 0
         return ""
-    pg_get(&r, 0, 0)
+    r.get(0, 0)
 
 # UPDATE ... WHERE id = n RETURNING. Devuelve la fila o "".
 fn model_update(db: &mut Db, table: &String, id: Int, attrs: &Kv) -> String ! io, alloc
@@ -588,18 +590,18 @@ fn model_update(db: &mut Db, table: &String, id: Int, attrs: &Kv) -> String ! io
         return model_find(db, table, id)
     upd = "UPDATE " + sw_ident(table) + " SET " + sets + " WHERE id = " + int_to_str(id) + " RETURNING *"
     r = db_query(db, &("WITH upd AS (" + upd + ") SELECT to_jsonb(upd)::text FROM upd"))
-    if pg_ok(&r) == 0
+    if r.is_ok() == 0
         return ""
-    if pg_rows(&r) == 0
+    if r.rows() == 0
         return ""
-    pg_get(&r, 0, 0)
+    r.get(0, 0)
 
 # Filas borradas (0 si no existía o hubo error).
 fn model_delete(db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
     r = db_query(db, &("DELETE FROM " + sw_ident(table) + " WHERE id = " + int_to_str(id)))
-    if pg_ok(&r) == 0
+    if r.is_ok() == 0
         return 0
-    pg_affected(&r)
+    r.affected()
 
 # ---------------------------------------------------------------- validaciones
 
@@ -756,13 +758,13 @@ fn db_schema(db: &mut Db, table: &String) -> Kv ! io, alloc
         ps = List.new[String]()
         x = sk_sl_push(&mut ps, table.clone())
         r = db_query_p(db, &"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", &ps)
-        if pg_ok(&r) == 0
+        if r.is_ok() == 0
             return out
         s = ""
-        for i in 0..pg_rows(&r)
+        for i in 0..r.rows()
             if i > 0
                 s = s + ","
-            s = s + pg_get(&r, i, 0) + ":" + pg_get(&r, i, 1)
+            s = s + r.get(i, 0) + ":" + r.get(i, 1)
         db.schema.push(table.clone())
         db.schema.push(s)
         hit = db_schema_cached(&db.schema, table)

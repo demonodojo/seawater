@@ -30,6 +30,8 @@ cd "$TMP" || fail "no se puede entrar en $TMP"
 
 # --- new: despacho con match -------------------------------------------------
 "$ROOT/bin/seawater" new blog >/dev/null || fail "seawater new blog"
+have blog/Sal.toml 'pgsal = { git = "https://github.com/demonodojo/pgsal.git", version = "=0.2.0" }'
+have blog/Sal.toml 'salkit = { git = "https://github.com/demonodojo/salkit.git", version = "=0.2.1" }'
 have blog/config/routes.sal 'match &c.controller'
 have blog/app/controllers/pages_controller.sal 'match &c.action'
 have blog/app/controllers/pages_controller.sal 'return pages_home(c, db)'
