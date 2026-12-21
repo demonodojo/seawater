@@ -36,6 +36,20 @@ fn arel_qual(name: &String) -> String ! alloc
         out = out + sw_ident(&t)
     out
 
+# Renombra el alias de tabla base `t` de una subconsulta a `s`: en un EXISTS el alias `t` lo
+# usan la consulta externa y la subconsulta, y questdb-rust falla al resolver una correlación
+# entre ambas con el mismo alias (verificado por psql 2026-12-09, build aff086d; comentario en
+# el issue #20). Sustituye solo las formas emitidas por seawater: la declaración del FROM
+# `"tabla" t` (también al final del fragmento, sin espacio detrás), el calificador
+# entrecomillado `"t".` y el calificador escueto `t.` (el de un `select` sin cualificar,
+# p. ej. `t."c"`), nunca el `t` de un literal. Lo usa `Query.with_sub` para EXISTS/NOT EXISTS.
+static Arel.realias(sql: &String) -> String ! alloc
+    out = sk_replace_all(sql, &(sw_ident(&"t") + "."), &(sw_ident(&"s") + "."))
+    out = sk_replace_all(&out, &" t ", &" s ")
+    if str_eq(&str_slice(&out, str_len(&out) - 2, str_len(&out)), &" t") != 0
+        out = str_slice(&out, 0, str_len(&out) - 2) + " s"
+    sk_replace_all(&out, &"t.", &"s.")
+
 # `posts.id` -> `id`: la clave con la que se busca el tipo de la columna en el esquema.
 fn arel_bare(name: &String) -> String ! alloc
     parts = sk_split_char(name, 46)
@@ -287,3 +301,77 @@ static Arel.or(a: &Arel, b: &Arel) -> Arel ! alloc
 
 static Arel.not(expr: &Arel) -> Arel ! alloc
     Arel("NOT (" + expr.sql + ")", expr.params.clone(), expr.cols.clone())
+
+# Especificación de orden para `Query.order`: `Arel.desc(&pi;col) + ", " + Arel.asc(&pi;otra)`.
+# Devuelven la columna base SIN cualificar y SIN entrecomillar, más la dirección de una lista
+# fija (match), nunca una expresión: `order`/`sw_order_clause` la entrecomilla, la rebasa a `t`
+# si hace falta y descarta lo que no sea un identificador. Una columna inválida se degrada a
+# `invalid_identifier`, igual que el resto de la API (será `t."invalid_identifier"` en el SQL).
+static Arel.asc(col: &String) -> String ! alloc
+    sw_op_dir(col, &"asc")
+
+static Arel.desc(col: &String) -> String ! alloc
+    sw_op_dir(col, &"desc")
+
+# Columna base (sin cualificar ni entrecomillar) + dirección de la lista fija; dirección
+# fuera de asc/desc -> sin dirección.
+fn sw_op_dir(col: &String, dir: &String) -> String ! alloc
+    bare = arel_bare(col)
+    name = bare.clone()
+    if sw_ident_ok(&bare) == 0
+        name = "invalid_identifier"
+    suffix = ""
+    match sk_lower(&sk_trim(dir))
+        "desc" =>
+            suffix = " DESC"
+        "asc" =>
+            suffix = " ASC"
+        _ =>
+            suffix = ""
+    name + suffix
+
+# Quita la primera capa de paréntesis si envuelve TODO el fragmento (`(a AND b)` -> `a AND b`).
+# Lo usa `Query.with_sub` para EXISTS correlacionados: questdb-rust resuelve la referencia externa
+# por nombre de tabla, pero deja de hacerlo si la condición de la subconsulta va entre paréntesis
+# (verificado por psql 2026-12-09; comentario en el issue #20 de questdb-rust).
+static Arel.unparen(sql: &String) -> String ! alloc
+    t = sk_trim(sql)
+    if str_len(&t) < 2
+        return sql.clone()
+    if str_char(&t, 0) != 40
+        return sql.clone()
+    if str_char(&t, str_len(&t) - 1) != 41
+        return sql.clone()
+    depth = 0
+    quote = 0
+    i = 0
+    n = str_len(&t)
+    while i < n
+        c = str_char(&t, i)
+        if quote == 39
+            if c == 39
+                quote = 0
+            i = i + 1
+        elsif quote == 34
+            if c == 34
+                quote = 0
+            i = i + 1
+        elsif c == 39
+            quote = 39
+            i = i + 1
+        elsif c == 34
+            quote = 34
+            i = i + 1
+        elsif c == 40
+            depth = depth + 1
+            i = i + 1
+        elsif c == 41
+            depth = depth - 1
+            if depth == 0 && i < n - 1
+                return sql.clone()
+            i = i + 1
+        else
+            i = i + 1
+    if depth != 0
+        return sql.clone()
+    str_slice(&t, 1, str_len(&t) - 1).clone()

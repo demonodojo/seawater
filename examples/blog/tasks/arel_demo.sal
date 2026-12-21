@@ -8,7 +8,7 @@ import "seawater/record.sal"
 import "io/io.sal"
 
 fn say(s: &String) -> Int ! io, alloc
-    write_str_fd(1, &(str_slice(s, 0, str_len(s)) + "\n"))
+    Fd.new(1).write_str(&(str_slice(s, 0, str_len(s)) + "\n"))
 
 fn main() -> Int ! io, alloc
     db = Db.new()
@@ -57,7 +57,7 @@ fn main() -> Int ! io, alloc
     # = ANY(ARRAY[...]) reutiliza el binding de `where_in`.
     x = say(&("13 where_any=" + int_to_str(Query.from(&"ad_articles").where_any(&"user_id", &"1,3").where_arel(&pub_top).count(&mut db))))
 
-    # Subconsultas no correlacionadas y EXISTS.
+    # Subconsultas no correlacionadas, EXISTS y EXISTS correlacionado.
     act = Query.from(&"ad_users").select(&"id").where(&"active", &"true")
     x = say(&("14 in_query=" + int_to_str(Query.from(&"ad_articles").where_arel(&pub_top).where_in_query(&"user_id", &act).count(&mut db)) + " not_in_query=" + int_to_str(Query.from(&"ad_articles").where_not_in_query(&"user_id", &act).count(&mut db))))
     carla = Query.from(&"ad_users").where(&"name", &"carla")
@@ -67,11 +67,33 @@ fn main() -> Int ! io, alloc
     jq = Query.from(&"ad_articles").join(&"ad_users", &Arel.cols(&"ad_articles.user_id", &"ad_users.id")).select(&"ad_articles.title, ad_users.name").where_arel(&Arel.and(&Arel.eq(&"ad_articles.published", &"true"), &Arel.eq(&"ad_users.active", &"true"))).order(&"ad_articles.id")
     x = say(&("16 join count=" + int_to_str(jq.count(&mut db)) + " first=" + jq.first(&mut db)))
 
-    # Pendiente en questdb-rust (no se ejecuta todavía):
-    #   - DISTINCT ON (col): el parser lee DISTINCT como columna (#22). Hoy: distinct() + order().
-    #   - Subconsulta correlacionada (referirse a la tabla externa): `constant expected` (#20).
-    #   - HAVING sin agregado en el SELECT o con columna cualificada: se ignora / error (#19).
-    #   - SELECT 1 en tabla derivada y t.* en EXISTS: count y EXISTS generan SQL adaptado (#21).
+    # DISTINCT ON (#22, ya corregido en el servidor): una fila por user_id, la primera según el
+    # ORDER BY (aquí la de más vistas); contrasta con el `distinct()` de la salida 4.
+    don = Query.from(&"ad_articles").select(&"user_id, title").distinct_on(&"user_id").order(&"user_id, views DESC")
+    x = say(&("17 distinct_on=" + don.all(&mut db) + " sql=" + don.to_sql()))
+
+    # EXISTS correlacionado (#20, ya corregido): la subconsulta se refiere a la tabla externa por
+    # su NOMBRE (`ad_articles.user_id`), porque el alias `t` colisiona entre ambas consultas.
+    # Solo cuentan los artículos cuyo autor está activo (ana y carla): 5.
+    corr_items = List.new[Arel]()
+    corr_items.push(Arel.cols(&"ad_users.id", &"ad_articles.user_id"))
+    corr_items.push(Arel.eq(&"ad_users.active", &"true"))
+    corr = Query.from(&"ad_users").where_arel(&Arel.all(&corr_items))
+    cq = Query.from(&"ad_articles").where_exists(&corr)
+    x = say(&("18 exists_correlacionado count=" + int_to_str(cq.count(&mut db)) + " sql=" + cq.to_sql()))
+
+    # IN correlacionado (#23, ya corregido y verificado por psql el 2026-12-10): igual que el
+    # EXISTS de arriba, la subconsulta se refiere a la tabla externa por su NOMBRE
+    # (`ad_articles.user_id`); casan los mismos 5 artículos.
+    iitems = List.new[Arel]()
+    iitems.push(Arel.cols(&"ad_users.id", &"ad_articles.user_id"))
+    iitems.push(Arel.eq(&"ad_users.active", &"true"))
+    icorr = Query.from(&"ad_users").select(&"id").where_arel(&Arel.all(&iitems))
+    iq = Query.from(&"ad_articles").where_in_query(&"user_id", &icorr)
+    x = say(&("19 in_correlacionado count=" + int_to_str(iq.count(&mut db)) + " sql=" + iq.to_sql()))
+    # Ya corregidos y verificados por psql (2026-12-09, build aff086d): DISTINCT ON (#22),
+    # correlación en EXISTS (#20), HAVING sin agregado o con columna cualificada (#19) y
+    # SELECT 1 en derivada / t.* en EXISTS (#21).
 
     e = db_exec(&mut db, &"DROP TABLE ad_comments; DROP TABLE ad_articles; DROP TABLE ad_users")
     0

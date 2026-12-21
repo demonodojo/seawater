@@ -1,14 +1,16 @@
 import "seawater/controller.sal"
 
-fn pages_home(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+enum PagesController impl Controller
+    Pages
+
+static PagesController.home(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     c.render(&"pages/home", &"{\"title\":\"Seawater\"}")
 
-fn pages_health(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static PagesController.health(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     Response.json("{\"status\":\"ok\"}")
 
-fn pages_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.action_is(&"home") != 0
-        return pages_home(c, db)
-    if c.action_is(&"health") != 0
-        return pages_health(c, db)
-    Response.not_found()
+method PagesController.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    match &c.action
+        "home" => PagesController.home(c, db)
+        "health" => PagesController.health(c, db)
+        _ => Response.not_found()

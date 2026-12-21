@@ -21,6 +21,10 @@ import "salkit/fsx.sal"
 import "io/io.sal"
 import "io/time.sal"
 
+protocol Application
+    method routes(&self) -> Routes ! alloc
+    method dispatch(&self, c: &mut Ctx, db: &mut Db) -> Option[Response] ! io, alloc
+
 # Extensión (sin punto, en minúsculas) del último segmento de la ruta, o "".
 fn sw_extension(path: &String) -> String ! alloc
     i = str_len(path) - 1
@@ -122,4 +126,4 @@ fn sw_log(c: &Ctx, r: &Response, ms: Int) -> Int ! io, alloc
     if str_len(&c.controller) > 0
         tgt = " [" + c.controller + "#" + c.action + "]"
     line = c.req.method.clone() + " " + c.req.path + " -> " + int_to_str(r.status) + " (" + int_to_str(ms) + "ms)" + tgt + "\n"
-    write_str_fd(1, &line)
+    Fd.new(1).write_str(&line)

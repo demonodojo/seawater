@@ -7,33 +7,33 @@ description: Implementa rutas, controladores, parámetros, respuestas, sesión, 
 
 ## Registrar una ruta
 
-`config/routes.sal` define `app_routes()` y `app_dispatch(c, db)`. Como sal no tiene funciones como
-valores, el despacho son dos `match` sobre nombres: `app_dispatch` sobre `c.controller` y
-`<ctrl>_dispatch` sobre `c.action`. Los generadores lo emiten así; `if c.controller_is(...)` /
-`c.action_is(...)` sigue valiendo en apps antiguas, pero en una app mantén el estilo que ya tenga el
-fichero y en código nuevo usa `match`.
+`main.sal` importa el servidor y las rutas y llama a `Server.run(App.site())`.
+En `config/routes.sal` se define la implementación de `Application`. El servidor responde 404
+si `dispatch` devuelve `None`.
 
 ```sal
-import "seawater/router.sal"
-import "seawater/controller.sal"
+import "seawater/app.sal"
+import "app/controllers/pages_controller.sal"
 import "app/controllers/posts_controller.sal"
 
-fn app_routes() -> Routes ! alloc
+enum App impl Application
+    WebApp
+
+static App.site() -> any[Application] ! alloc
+    WebApp
+
+method App.routes(&self) -> Routes ! alloc
     r = Routes.new()
-    x = r.root(&"pages#home")                    # "/"
+    x = r.root(&"pages#home")
     x = r.get(&"/health", &"pages#health")
-    x = r.resources(&"posts")                    # 7 rutas REST
-    x = r.resources_only(&"sessions", &"new,create")
-    x = r.get(&"/files/*path", &"files#show")
+    x = r.resources(&"posts")
     r
 
-fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+method App.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Option[Response] ! io, alloc
     match &c.controller
-        "posts" =>
-            return posts_dispatch(c, db)
-        _ =>
-            ()
-    Response.not_found()
+        "pages" => Some(Pages.dispatch(c, db))
+        "posts" => Some(Posts.dispatch(c, db))
+        _ => None
 ```
 
 - Verbos: `add/get/post/put/patch/delete`; patrones con `:param` y `*glob`.
@@ -50,7 +50,10 @@ import "seawater/controller.sal"
 import "app/models/post.sal"
 import "salkit/json.sal"
 
-fn posts_show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+enum PostsController impl Controller
+    Posts
+
+static PostsController.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rec = Post.find(db, c.param_int(&"id"))
     if rec.persisted() == 0
         return Response.not_found()
@@ -58,19 +61,13 @@ fn posts_show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
         return Response.json(rec.to_json())
     c.render(&"posts/show", &("{\"post\":" + rec.to_json() + "}"))
 
-fn posts_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+method PostsController.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     match &c.action
-        "show" =>
-            return posts_show(c, db)
-        _ =>
-            ()
-    Response.not_found()
+        "show" => PostsController.show(c, db)
+        _ => Response.not_found()
 ```
 
-Reglas:
-
-- Acciones, `<ctrl>_dispatch` y `app_dispatch` reciben el `Ctx` **prestado**: `c: &Ctx`, o
-  `c: &mut Ctx` si escriben sesión/flash. No existe `borrow`/`take`/`keep`.
+- El despacho recibe `&mut Ctx`. Las acciones reciben `&Ctx` salvo si escriben en la sesión o el flash.
 - La base de datos **no** va dentro del `Ctx`: se pasa aparte como `db: &mut Db`.
 - No nombres una variable local igual que el módulo del tipo (`post`, `session`): el calificador
   implícito gana y `post.persisted()` falla. Usa `rec`, `sess`, `p`…
@@ -113,7 +110,7 @@ comillas a mano. `c.render` fusiona `ctx_json` con los globales (`flash`, `csrf_
 ## Sesión, flash y CSRF
 
 ```sal
-fn posts_create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static PostsController.create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     ...
     x = c.session_set(&"user_id", int_to_str(user.id))
     x = c.session_get(&"user_id")

@@ -1,28 +1,33 @@
 # App mínima para comprobar con --instrument que una petición no deja memoria viva.
-# No usa base de datos: la única ruta lee una vista. `sw_handle` hace el pipeline completo
+# No usa base de datos: la raíz lee una vista. `Server.process` hace el pipeline completo
 # (Ctx, sesión, CSRF, render, respuesta y región @arena), que es lo que debe quedar limpio.
 import "seawater/server.sal"
+import "config/routes.sal"
 import "seawater/model.sal"
 import "salkit/strbuf.sal"
 import "io/io.sal"
 
 fn exercise() -> Int ! io, alloc
-    routes = app_routes()
+    srv = Server.new(App.site(), "clave-de-prueba")
     db = Db.new()
     raw = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
-    i = 0
-    while i < 20
-        out = sw_handle(&raw, &routes, &mut db, &"clave-de-prueba")
+    for i in 0..20
+        out = srv.process(&raw, &mut db)
         if sk_starts_with(&out, &"HTTP/1.1 200") == 0
-            x = write_str_fd(2, &("respuesta inesperada: " + out + "\n"))
+            x = Fd.new(2).write_str(&("respuesta inesperada: " + out + "\n"))
             return 1
-        i = i + 1
-    # La cabecera se lee fuera de la arena de la petición (`sw_request`): lo que reserve tiene que
+    missing = srv.process(&"GET /missing-controller HTTP/1.1\r\nHost: localhost\r\n\r\n", &mut db)
+    if sk_starts_with(&missing, &"HTTP/1.1 404") == 0
+        return 2
+    unknown = srv.process(&"GET /missing-action HTTP/1.1\r\nHost: localhost\r\n\r\n", &mut db)
+    if sk_starts_with(&unknown, &"HTTP/1.1 404") == 0
+        return 3
+    # La cabecera se lee fuera de la arena de la petición (`Server.request`): lo que reserve tiene que
     # liberarse uno a uno.
     head = "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 12"
     for j in 0..20
-        if req_content_length(&head) != 12
-            x = write_str_fd(2, &"Content-Length mal leído\n")
+        if Server.content_length(&head) != 12
+            x = Fd.new(2).write_str(&"Content-Length mal leído\n")
             return 1
     0
 

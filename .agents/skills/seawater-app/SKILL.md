@@ -37,8 +37,8 @@ Genera `Sal.toml` con `io`, `salkit`, `pgsal` y `seawater` (rutas absolutas al r
 `# seawater:dispatch`, un controlador `pages`, un layout y las tareas de migración. Ejecuta `sal install`
 al final; si cambian las dependencias, repite `sal install`.
 
-La app escucha en `127.0.0.1` (limitación de `tcp_listen`) y es de un solo hilo y una conexión: para
-exponerla, pon un proxy inverso delante.
+La app escucha en `127.0.0.1` (limitación de `tcp_listen`) y atiende conexiones con un grupo fijo de
+hilos (8 por defecto, configurable con `SEAWATER_CONCURRENCY`). Para exponerla, pon un proxy inverso delante.
 
 ## Generadores
 
@@ -50,8 +50,7 @@ bin/seawater generate model|controller <nombre> [campo:tipo ...]
 Tipos: `string`, `text`, `integer`, `boolean`, `float`. `scaffold` crea modelo, migración, controlador,
 vistas y registra las rutas insertando líneas **antes** de los marcadores `# seawater:*` de
 `config/routes.sal`. Si alguien borró esos marcadores, el script lo avisa: añade a mano el `import`, el
-`router_resources(r, "<tabla>")` y la rama del controlador en `app_dispatch` (`match &c.controller` o
-`if c.controller_is(&"<tabla>") != 0`, como el resto del fichero).
+`r.resources(&"posts")` y la rama `"posts" => Some(Posts.dispatch(c, db))` en `App.dispatch`.
 
 Tras un scaffold:
 
@@ -86,7 +85,7 @@ PORT=3000 bin/seawater server
 
 Variables: `PORT` (3000), `SEAWATER_ENV` (`development`|`production`|`test`), `SECRET_KEY_BASE`
 (obligatoria en producción; en desarrollo hay una clave insegura por defecto), `SEAWATER_VIEWS`
-(`app/views`), `SEAWATER_PUBLIC` (`public`). Un `panic` aborta el proceso; el script `server` lo
+(`app/views`), `SEAWATER_PUBLIC` (`public`), `SEAWATER_CONCURRENCY` (8). Un `panic` aborta el proceso; el script `server` lo
 reinicia.
 
 ## Verificar
@@ -101,8 +100,8 @@ reinicia.
 
 - **No compila tras mover la app**: las rutas de `Sal.toml` son absolutas; ajústalas o vuelve a generar.
 - **404 en todo**: falta el `import` del controlador en `config/routes.sal`, falta la rama en
-  `app_dispatch`, o el `seawater/server.sal` no encuentra `config/routes.sal` (se importa por ruta
-  relativa desde el módulo, así que la app debe llamarse desde su raíz).
+  `App.dispatch` o las rutas de `App.routes`. El punto de entrada importa `config/routes.sal` y
+  llama a `Server.run(App.site())`.
 - **Segfault al final de una petición**: el despacho consumió el `Ctx` (se pasó por valor en vez de
   `c: &Ctx`) y sal liberó sus cadenas. Ver la skill `seawater-request-response`.
 - **El servidor no ve cambios**: `bin/seawater server` compila una vez; reinícialo.

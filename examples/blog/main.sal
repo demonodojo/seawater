@@ -1,4 +1,5 @@
 import "seawater/server.sal"
+import "config/routes.sal"
 
 fn main() -> Int ! io, alloc
-    sw_run()
+    Server.run(App.site())

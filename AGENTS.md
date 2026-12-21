@@ -35,14 +35,13 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 
 - Los módulos son planos en la raíz (`router.sal`, `view.sal`, `record.sal`…) y las apps los importan como `seawater/<módulo>.sal`.
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater`. Fija las dependencias Git de `pgsal` a `=0.2.0` y `salkit` a `=0.2.1`, igual que la raíz y el generador. Usa los métodos de `PgResult` (`is_ok`, `error`, `rows`, `get`, `affected`), no los accesores obsoletos `pg_*`. `pg_close` consume la conexión.
-- sal no tiene funciones como valores: el despacho `controlador#acción` es un `match` sobre `c.controller` / `c.action` en `app_dispatch` → `<ctrl>_dispatch` (los generadores lo emiten así; `if c.controller_is(...)` sigue en apps antiguas).
+- El tipo `App impl Application` define `routes` y `dispatch`. El arranque es `Server.run(App.site())` y la aplicación importa su propio `config/routes.sal`.
 
-## Controladores: `c: &Ctx` / `c: &mut Ctx` y `db: &mut Db`
+## Controladores
 
-- El `Ctx` **no** guarda la base de datos. Toda acción, `<ctrl>_dispatch` y `app_dispatch` recibe `db: &mut Db` aparte: `fn posts_show(c: &Ctx, db: &mut Db) -> Response`.
-- Se pasa `c: &Ctx` por defecto; `c: &mut Ctx` cuando la acción escribe en la sesión o en el flash (`c.flash_set`, `c.session_set`). `app_dispatch` y `sw_respond` usan `&mut Ctx`.
-- No hay `borrow`/`take`/`keep`: el modelo es el de Rust (move por defecto, `&T`/`&mut T`, `.clone()`).
-- Los controladores se llaman desde `app_dispatch`, que recibe el `Ctx` prestado: no lo consumas ni lo guardes.
+- Cada controlador implementa `Controller`. Usa `match &c.controller` en `App.dispatch` y `match &c.action` en el controlador. La aplicación devuelve `Option[Response]` y el controlador devuelve `Response`.
+- El `Ctx` se presta. Pasa la base aparte, como en `static PostsController.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc`.
+- Usa `&mut Ctx` para los métodos de despacho y para las acciones que escriben en la sesión o el flash.
 
 ## Modelos
 

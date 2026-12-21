@@ -1,20 +1,22 @@
-# config/routes.sal — rutas y despacho "controlador#acción" -> función.
-import "seawater/router.sal"
-import "seawater/controller.sal"
-import "app/controllers/posts_controller.sal"
+import "seawater/app.sal"
 import "app/controllers/pages_controller.sal"
+import "app/controllers/posts_controller.sal"
 
-fn app_routes() -> Routes ! alloc
+enum App impl Application
+    WebApp
+
+static App.site() -> any[Application] ! alloc
+    WebApp
+
+method App.routes(&self) -> Routes ! alloc
     r = Routes.new()
     x = r.root(&"pages#home")
     x = r.get(&"/health", &"pages#health")
     x = r.resources(&"posts")
     r
 
-# Despacho en dos niveles: el controlador decide su acción (ver <ctrl>_dispatch).
-fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.controller_is(&"posts") != 0
-        return posts_dispatch(c, db)
-    if c.controller_is(&"pages") != 0
-        return pages_dispatch(c, db)
-    Response.not_found()
+method App.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Option[Response] ! io, alloc
+    match &c.controller
+        "pages" => Some(Pages.dispatch(c, db))
+        "posts" => Some(Posts.dispatch(c, db))
+        _ => None

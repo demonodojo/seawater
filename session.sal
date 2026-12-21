@@ -57,12 +57,12 @@ fn session_load(cookie: &String, secret: &String) -> Kv ! alloc
 
 # Bytes aleatorios del sistema en hexadecimal (2*n caracteres).
 fn sw_random_hex(n: Int) -> String ! io, alloc
-    b = bytes_new(n)
+    b = Bytes.new(n)
     rc = getrandom_buf(&mut b, n)
     if rc < 0
         # último recurso: reloj. No criptográfico; solo si getrandom falla.
         for i in 0..n
-            x = bytes_set_u8(b, i, (i * 73 + 41) % 256)
+            x = b.set_u8(i, (i * 73 + 41) % 256)
     bytes_hex(&b, n)
 
 # Mueve las claves flash.* de la sesión a un kv aparte y las borra de la sesión.

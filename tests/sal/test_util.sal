@@ -25,4 +25,8 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(sw_secure_eq(&"abc", &"abc"), 1, 14)
     f = f + ck_int(sw_secure_eq(&"abc", &"abd"), 0, 15)
     f = f + ck_str(str_capitalize(&"hola"), "Hola", 16)
+    f = f + ck_int(kv.clear(), 1, 17)
+    f = f + ck_int(kv.clear(), 0, 18)
+    x = kv.set(&"a", "otra")
+    f = f + ck_str(kv.get(&"a"), "otra", 19)
     f

@@ -1,6 +1,6 @@
 # seawater/controller.sal — contexto de una petición (`Ctx`) y ayudas para los controladores.
 #
-# Una acción es una función `fn posts_show(c: &Ctx, db: &mut Db) -> Response ! io, alloc`. El `Ctx` lleva
+# Una acción es un método `static PostsController.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc`. El `Ctx` lleva
 # la petición, la sesión, el flash y el destino enrutado; la conexión a la base de datos se pasa aparte
 # para que su préstamo exclusivo viva lo justo.
 #
@@ -19,6 +19,9 @@ import "salkit/json.sal"
 import "salkit/strbuf.sal"
 import "pgsal/pg.sal"
 import "model.sal"
+
+protocol Controller
+    method dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
 
 struct Ctx
     req: Request

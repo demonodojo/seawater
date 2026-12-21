@@ -1,10 +1,6 @@
-# seawater/server.sal — servidor HTTP por hilos y punto de entrada `sw_run()`.
+# seawater/server.sal — servidor HTTP para cualquier implementación de Application.
 #
-# Por convención importa `config/routes.sal` de la aplicación, que define:
-#   fn app_routes() -> Routes ! alloc                       # la tabla de rutas (router)
-#   fn app_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc   # destino -> función
-#
-# Concurrencia: `sw_serve` lanza SEAWATER_CONCURRENCY hilos (8 por defecto) que viven mientras vive el
+# Concurrencia: `Server.serve` lanza SEAWATER_CONCURRENCY hilos (8 por defecto) que viven mientras vive el
 # servidor. Cada uno acepta conexiones del mismo socket y atiende cada una de principio a fin, así que una
 # conexión lenta solo ocupa su hilo y las demás siguen entrando por los otros. Los hilos de sal tienen
 # ámbito (se unen antes de que mueran los valores que prestan): por eso el grupo es fijo y no hay un hilo
@@ -16,7 +12,6 @@
 # en 127.0.0.1 (limitación de la plataforma de sockets de sal): para exponerlo, ponlo detrás de un
 # proxy inverso.
 
-import "config/routes.sal"
 import "app.sal"
 import "model.sal"
 import "io/net.sal"
@@ -26,21 +21,35 @@ import "io/env.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
 
+# Thread.spawn admite un argumento de una palabra por préstamo. Los hilos
+# comparten la misma instancia de Server mediante &any[Worker].
+protocol Worker
+    method request(&self, cfd: Fd) -> Int ! io, alloc
+
+struct Server impl Worker
+    site: any[Application]
+    routes: Routes
+    secret: String
+
+init Server(site: any[Application], secret: String) ! alloc
+    routes = site.routes()
+    Server(site, routes, secret)
+
 fn sw_env() -> Symbol ! io, alloc
     match env_or(&"SEAWATER_ENV", &"development")
         "production" => :production
         "test" => :test
         _ => :development
 
-fn sw_secret() -> String ! io, alloc
+static Server.load_secret() -> String ! io, alloc
     s = getenv("SECRET_KEY_BASE")
     if str_len(&s) == 0
         return "seawater-insecure-development-secret-change-me"
     s
 
 # Lee una petición completa del socket: cabeceras + cuerpo según Content-Length. "" si falla o se agota el tiempo.
-fn sw_read_request(fd: Int, timeout_ms: Int, max_body: Int) -> String ! io, alloc
-    chunk = bytes_new(16384)
+static Server.read_request(fd: &Fd, timeout_ms: Int, max_body: Int) -> String ! io, alloc
+    chunk = Bytes.new(16384)
     acc = ""
     deadline = uptime_ms() + timeout_ms
     hend = 0 - 1
@@ -53,13 +62,13 @@ fn sw_read_request(fd: Int, timeout_ms: Int, max_body: Int) -> String ! io, allo
         slice = left
         if slice > 200
             slice = 200
-        k = read_timeout_fd(fd, bytes_ptr(&chunk), 16384, slice)
+        k = fd.read_timeout(chunk.ptr(), 16384, slice)
         if k > 0
-            acc = acc + bytes_to_str(bytes_view(chunk, 0, k))
+            acc = acc + bytes_view(chunk, 0, k).to_str()
             if hend < 0
                 hend = sk_index_of(&acc, &"\r\n\r\n")
                 if hend >= 0
-                    need = req_content_length(&str_slice(&acc, 0, hend))
+                    need = Server.content_length(&str_slice(&acc, 0, hend))
                     if need > max_body
                         return "TOO_LARGE"
             if hend >= 0
@@ -78,7 +87,7 @@ fn sw_read_request(fd: Int, timeout_ms: Int, max_body: Int) -> String ! io, allo
 # Recorre las cabeceras por posiciones, sin `sk_split_lines`: corre fuera de la arena de la petición y
 # las cadenas de una `List[String]` que devuelve una función no se liberan (sal: un `List.new` que es el
 # valor de retorno pierde la marca de dueño), así que cada petición perdía una cadena por línea.
-fn req_content_length(head: &String) -> Int ! alloc
+static Server.content_length(head: &String) -> Int ! alloc
     n = str_len(head)
     start = sk_index_of(head, &"\n") + 1
     if start <= 0
@@ -93,16 +102,18 @@ fn req_content_length(head: &String) -> Int ! alloc
         start = e + 1
     0
 
-fn sw_respond(c: &mut Ctx, public: &String, routes: &Routes, db: &mut Db) -> Response ! io, alloc
-    pre = sw_pre(c, public, routes)
+method Server.respond(&self, c: &mut Ctx, public: &String, db: &mut Db) -> Response ! io, alloc
+    pre = sw_pre(c, public, &self.routes)
     if pre.status != 0
         return pre
-    app_dispatch(c, db)
+    match self.site.dispatch(c, db)
+        Some(resp) => resp
+        None => Response.not_found()
 
 # Procesa una petición cruda y devuelve la respuesta HTTP serializada.
-fn sw_handle(raw: &String, routes: &Routes, db: &mut Db, secret: &String) -> String ! io, alloc
+method Server.process(&self, raw: &String, db: &mut Db) -> String ! io, alloc
     out = List.new[String]()
-    fd = sw_handle_arena(raw, routes, db, secret, &mut out)
+    fd = self.process_arena(raw, db, &mut out)
     x = db.adopt(fd)
     if out.len() > 0
         return out.get(0).clone()
@@ -114,85 +125,84 @@ fn sw_handle(raw: &String, routes: &Routes, db: &mut Db, secret: &String) -> Str
 # fd vuelve al `Db` del hilo; así ningún puntero de la región queda en una estructura que
 # sobrevive a la petición.
 @arena
-fn sw_handle_arena(raw: &String, routes: &Routes, base: &Db, secret: &String, out: &mut List[String]) -> Int ! io, alloc
+method Server.process_arena(&self, raw: &String, base: &Db, out: &mut List[String]) -> Int ! io, alloc
     local = Db.scoped(base)
     t0 = uptime_ms()
     views = env_or(&"SEAWATER_VIEWS", &"app/views")
     public = env_or(&"SEAWATER_PUBLIC", &"public")
-    c = Ctx.new(raw, routes, secret, &views)
-    resp = sw_respond(&mut c, &public, routes, &mut local)
+    c = Ctx.new(raw, &self.routes, &self.secret, &views)
+    resp = self.respond(&mut c, &public, &mut local)
     ms = uptime_ms() - t0
     x = sw_log(&c, &resp, ms)
-    wire = sw_finish(&c, &mut resp, secret, ms)
+    wire = sw_finish(&c, &mut resp, &self.secret, ms)
     x2 = out.push(wire)
     local.conn.fd
 
 # Atiende una conexión en el hilo que la recibe: lee la petición, la procesa y escribe la respuesta.
 # El `Db` es de este hilo (conecta al primer uso) y se cierra al acabar, así que QuestDB ve una conexión
 # por petición en vuelo y ninguna se comparte entre hilos.
-fn sw_request(cfd: Int, routes: &Routes, secret: &String) -> Int ! io, alloc
+method Server.request(&self, cfd: Fd) -> Int ! io, alloc
     db = Db.new()
-    raw = sw_read_request(cfd, 10000, 10485760)
+    raw = Server.read_request(&cfd, 10000, 10485760)
     if str_eq(&raw, &"TOO_LARGE") != 0
-        y = http_send(cfd, &"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        y = Server.send(&cfd, &"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     elsif str_len(&raw) > 0
-        out = sw_handle(&raw, routes, &mut db, secret)
-        y = http_send(cfd, &out)
+        out = self.process(&raw, &mut db)
+        y = Server.send(&cfd, &out)
     z = db_disconnect(&mut db)
-    w = close_fd(cfd)
+    w = cfd.close()
     0
 
 # Un hilo del grupo: acepta conexiones y atiende cada una antes de aceptar la siguiente. Todos los hilos
 # esperan en el mismo socket y el kernel da cada conexión a uno solo. `tcp_accept` devuelve el propio
 # socket (o un error) cuando vence el plazo sin conexiones: se vuelve a esperar.
-fn sw_worker(lfd: Int, routes: &Routes, secret: &String) -> Int ! io, alloc
+fn sw_worker(listener: &Fd, srv: &any[Worker]) -> Int ! io, alloc
     while 1 == 1
-        cfd = tcp_accept(lfd, 1000)
+        cfd = tcp_accept(listener.v, 1000)
         if cfd >= 0
-            if cfd != lfd
-                x = sw_request(cfd, routes, secret)
+            if cfd != listener.v
+                x = srv.request(Fd.new(cfd))
     0
 
 # Lanza `left` hilos del grupo. La recursión mantiene vivos los hilos ya lanzados mientras lanza los
 # siguientes; los `join` no vuelven porque los hilos no terminan.
-fn sw_spawn_workers(lfd: Int, routes: &Routes, secret: &String, left: Int) -> Int ! io, alloc
+static Server.spawn_workers(srv: &any[Worker], listener: &Fd, left: Int) -> Int ! io, alloc
     if left <= 0
         return 0
-    t = Thread.spawn(sw_worker, lfd, routes, secret)
-    n = sw_spawn_workers(lfd, routes, secret, left - 1)
+    t = Thread.spawn(sw_worker, listener, srv)
+    n = Server.spawn_workers(srv, listener, left - 1)
     x = t.join()
     n + 1
 
-fn sw_serve(port: Int) -> Int ! io, alloc
-    routes = app_routes()
-    secret = sw_secret()
+static Server.serve(site: any[Application], port: Int) -> Int ! io, alloc
+    let srv: any[Worker] = Server.new(site, Server.load_secret())
     conc = sk_parse_int(&env_or(&"SEAWATER_CONCURRENCY", &"8"))
     if conc < 1
         conc = 1
     if sw_env() == :production
         if str_len(&getenv("SECRET_KEY_BASE")) == 0
-            x = write_str_fd(2, &"SECRET_KEY_BASE es obligatoria en producción\n")
+            x = Fd.new(2).write_str(&"SECRET_KEY_BASE es obligatoria en producción\n")
             return 1
-    lfd = tcp_listen(port)
-    if lfd < 0
-        x = write_str_fd(2, &("no se pudo escuchar en el puerto " + int_to_str(port) + "\n"))
+    listener = Fd.new(tcp_listen(port))
+    if listener.v < 0
+        x = Fd.new(2).write_str(&("no se pudo escuchar en el puerto " + int_to_str(port) + "\n"))
         return 1
-    x = write_str_fd(1, &("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env().to_str() + ", " + int_to_str(conc) + " hilos)\n"))
-    n = sw_spawn_workers(lfd, &routes, &secret, conc)
+    x = Fd.new(1).write_str(&("=> Seawater escuchando en http://127.0.0.1:" + int_to_str(port) + " (" + sw_env().to_str() + ", " + int_to_str(conc) + " hilos)\n"))
+    n = Server.spawn_workers(&srv, &listener, conc)
+    x = listener.close()
     0
 
-fn http_send(fd: Int, data: &String) -> Int ! io, alloc
+static Server.send(fd: &Fd, data: &String) -> Int ! io, alloc
     n = str_len(data)
-    buf = bytes_new(n)
-    x = str_bytes_copy(buf, 0, data)
+    buf = Bytes.new(n)
+    x = buf.write_str(0, data)
     pos = 0
     while pos < n
-        k = write_fd(fd, bytes_ptr(&buf) + pos, n - pos)
+        k = fd.write(buf.ptr() + pos, n - pos)
         if k <= 0
             return 1
         pos = pos + k
     0
 
-# Punto de entrada: `fn main() -> Int ! io, alloc \n sw_run()`.
-fn sw_run() -> Int ! io, alloc
-    sw_serve(sk_parse_int(&env_or(&"PORT", &"3000")))
+static Server.run(site: any[Application]) -> Int ! io, alloc
+    Server.serve(site, sk_parse_int(&env_or(&"PORT", &"3000")))

@@ -6,14 +6,30 @@ migraciones, sesión firmada, flash y CSRF.
 
 ```text
 miapp/
-  main.sal                      import "seawater/server.sal" ; fn main() -> sw_run()
-  config/routes.sal             app_routes() -> Routes + app_dispatch(c, db)   (controlador#acción -> función)
-  app/controllers/*.sal         fn posts_show(c: &Ctx, db: &mut Db) -> Response
+  main.sal                      Server.run(App.site())
+  config/routes.sal             App impl Application (routes y dispatch)
+  app/controllers/*.sal         static PostsController.show(c: &Ctx, db: &mut Db) -> Response
   app/views/<ctrl>/<acc>.html.tpl   plantillas; layouts/application.html.tpl; parciales _x.html.tpl
   db/migrate/001_x.sql (+ .down.sql)
   public/                       estáticos
   tasks/migrate.sal             sal run tasks/migrate.sal
 ```
+
+## Aplicaciones en Sal 0.9.1
+
+`main.sal` importa `seawater/server.sal` y `config/routes.sal` y llama a `Server.run(App.site())`.
+El servidor recibe un `any[Application]` y se puede probar en proceso con
+`srv = Server.new(App.site(), "clave-de-prueba")` y `srv.process(&raw, &mut db)`.
+
+Para migrar una aplicación anterior, conserva las rutas y mueve su definición a `App.routes`.
+En [config/routes.sal](examples/blog/config/routes.sal), `App.dispatch` elige el controlador mediante
+`match &c.controller`. Devuelve `Some(Posts.dispatch(c, db))` para los posts y `None` si desconoce
+el controlador. El servidor convierte `None` en 404.
+
+Cada [controlador](examples/blog/app/controllers/posts_controller.sal) implementa `Controller`.
+Su método `dispatch` elige una acción con `match &c.action` y devuelve `Response.not_found()`
+si la acción no existe. Convierte las acciones en métodos estáticos, por ejemplo
+`static PostsController.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc`.
 
 ## Piezas
 
@@ -29,12 +45,12 @@ miapp/
 | `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/in_list/not_in/between`, `Arel.is_null/raw/raw_col/cols/col_cmp/frag`, `Arel.always/never`, `Arel.and/or/not/all/any`; se añaden con `Query.where_arel`/`or_where_arel`/`having_arel` |
 | `migrate.sal` | `db_migrate`, `db_rollback` con `schema_migrations` |
 | `session.sal` | cookie firmada HMAC-SHA-256, flash, token CSRF |
-| `app.sal` / `server.sal` | pipeline (404/405, estáticos, CSRF, log) y servidor `sw_run()` |
+| `app.sal` / `server.sal` | pipeline (404/405, estáticos, CSRF, log) y servidor `Server.run(App.site())` |
 
 Los tipos usan `method`, `static` e `init` de sal: `Response.redirect("/x")`, `c.render("posts/index", ctx)`, `Ctx.new(...)`.
 Acciones y despacho reciben el `Ctx` prestado (`&Ctx`, o `&mut Ctx` si escriben sesión/flash) y la base como `db: &mut Db`.
 
-Cada petición se atiende dentro de una región `@arena` (`sw_handle_arena`): la petición, la sesión, los modelos y
+Cada petición se atiende dentro de una región `@arena` (`Server.process_arena`): la petición, la sesión, los modelos y
 las vistas se descartan de golpe al terminar, y solo la respuesta serializada se copia al montón del proceso.
 El `Db` de la petición es local (`Db.scoped`) sobre el `Db` del hilo que la atiende, así que ningún puntero
 de la región queda en estado persistente.
@@ -67,8 +83,7 @@ seawater generate model|controller ...
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater` (el resolutor de sal usa la raíz).
   `pgsal` es el cliente PostgreSQL Wire; el servidor es `questdb-rust` (puerto `8812` por defecto).
   Se fija `pgsal = 0.2.0` y `salkit = 0.2.1` mediante dependencias Git; `sal install` descarga las releases sin necesitar clones vecinos. Usa un compilador SAL compatible con 0.9 y con las funcionalidades de seawater (`Reflect`, `@arena`).
-- sal no tiene valores de función: el despacho `controlador#acción` es un `match` en `app_dispatch` (las apps antiguas usan `if c.controller_is(...)`).
-- `sw_serve` lanza `SEAWATER_CONCURRENCY` hilos (8 por defecto) que aceptan conexiones del mismo socket
+- `Server.serve` lanza `SEAWATER_CONCURRENCY` hilos (8 por defecto) que aceptan conexiones del mismo socket
   mientras vive el servidor: una conexión lenta solo ocupa su hilo. Cada petición abre su propia conexión
   a QuestDB al primer uso y la cierra al terminar.
 - Escucha en 127.0.0.1 (limitación de `tcp_listen`): usa un proxy inverso.
@@ -84,7 +99,7 @@ GitHub Actions ejecuta `.github/workflows/ci.yml` en cada PR y push a `main`, co
 
 `test_instrument.sal` compila `tests/sal/fixtures/leak_app` con `--instrument`, ejecuta 20 peticiones completas y falla si aparece cualquier evento (`LEAK`, `OOB`…) o queda memoria viva (usa `SAL_INSTRUMENT_STRICT=1`).
 
-`test_generator.sal` crea apps temporales con `bin/seawater new` y `generate scaffold`/`controller`, comprueba que el despacho usa `match` (y que en un `app_dispatch` antiguo con `if` se inserta una rama `if`) y compila el resultado con el compilador actual (`SAL_BIN`).
+`test_generator.sal` compila una app recién creada y otra con dos recursos y un controlador generado por separado.
 
 `test_db_integration.sal` ejecuta `tests/sal/fixtures/db_it/main.sal` contra un questdb-rust real y cubre `delete_all`/`destroy`/`update_all` con y sin JOIN, `save` de un registro cargado y JOINs (INNER, LEFT, alias, self-join y columnas de la tabla unida en el WHERE). Usa `SEAWATER_DB_URL`/`DATABASE_URL` si están definidas; si no, reutiliza un questdb en `127.0.0.1:55433` o levanta un compose aislado (`proyecto seawater-it`, imagen de `examples/blog`). Sin base ni docker se omite con `ok (omitido: ...)`.
 
@@ -159,13 +174,19 @@ Su JOIN acepta varias igualdades en el `ON` (`ON a.x = b.y AND a.z = b.w`), pero
 demás condiciones van en `where`/`where_arel` sobre columnas cualificadas, y el LEFT se emite como
 `LEFT JOIN` (no `LEFT OUTER JOIN`).
 
-`HAVING` funciona con `having_arel`/`having_raw`, pero el servidor solo lo evalúa si el SELECT lleva un
-agregado y la columna agrupada va sin cualificar ([#19](https://github.com/demonodojo/questdb-rust/issues/19)).
-`IN (SELECT ...)`, `EXISTS` y `NOT EXISTS` admiten subconsultas no correlacionadas
-([#20](https://github.com/demonodojo/questdb-rust/issues/20)). También funcionan `DISTINCT` (`Query.distinct`),
+`HAVING` funciona con `having_arel`/`having_raw`, también sin agregado en el SELECT y con la columna
+agrupada cualificada ([#19](https://github.com/demonodojo/questdb-rust/issues/19), corregido).
+`IN (SELECT ...)`, `EXISTS` y `NOT EXISTS` admiten subconsultas no correlacionadas, y un `EXISTS` sí
+puede correlacionarse referenciando la tabla externa por su nombre (`Arel.cols("users.id", "posts.user_id")`
+desde una subconsulta sobre `users`); `with_sub` renombra el alias interno de la subconsulta a `s`
+(`Arel.realias`) y desenvuelve la condición de la subconsulta, porque con alias `t` dentro y fuera el
+servidor falla al parsear la correlación ([#20](https://github.com/demonodojo/questdb-rust/issues/20),
+corregido); el `IN` correlacionado sigue rechazado por el servidor
+([#23](https://github.com/demonodojo/questdb-rust/issues/23)). También funcionan `DISTINCT` (`Query.distinct`),
+`DISTINCT ON (...)` (`Query.distinct_on(cols)`, una fila por grupo, primera según el `ORDER BY`;
+[#22](https://github.com/demonodojo/questdb-rust/issues/22), corregido),
 `count(DISTINCT col)` (`Query.count_distinct`, o en el SELECT como `count(distinct col)`),
-`UNION`/`UNION ALL` (`Query.union`/`union_all`) y `= ANY(ARRAY[...])` (`Query.where_any`).
-`DISTINCT ON (...)` no está expuesto porque el servidor lo rechaza
-([#22](https://github.com/demonodojo/questdb-rust/issues/22)).
+`UNION`/`UNION ALL` (`Query.union`/`union_all`), `= ANY(ARRAY[...])` (`Query.where_any`) y
+`Arel.asc(col)`/`Arel.desc(col)` como especificaciones de `order` para `Query.order()`.
 Demostración completa: `examples/blog/tasks/record_demo.sal` (ORM) y
 `examples/blog/tasks/arel_demo.sal` (`Arel` reutilizable en varias consultas).

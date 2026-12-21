@@ -2,7 +2,7 @@ import "io/io.sal"
 
 fn ck_fail(code: Int, got: String, want: String) -> Int ! io, alloc
     msg = "FAIL #" + int_to_str(code) + " got=[" + got + "] want=[" + want + "]\n"
-    _w = write_str_fd(2, &msg)
+    _w = Fd.new(2).write_str(&msg)
     1
 
 fn ck_int(got: Int, want: Int, code: Int) -> Int ! io, alloc

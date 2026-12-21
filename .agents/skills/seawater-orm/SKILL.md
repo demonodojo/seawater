@@ -73,8 +73,8 @@ combinado y `count` cuenta las filas del UNION). `delete_all`/`update_all` opera
 `count_distinct(db, col)` cuenta los valores distintos no nulos de `col` (`count(DISTINCT col)`), con
 los joins y el WHERE de la consulta; con UNION cuenta sobre el resultado combinado. Ignora `select`,
 `group`, `having` y `order` (para contar por grupo usa `select("g, count(distinct c)").group("g")`).
-`DISTINCT ON (...)` no está disponible: el servidor lo rechaza
-([#22](https://github.com/demonodojo/questdb-rust/issues/22)).
+`DISTINCT ON (...)` funciona (`Query.distinct_on(cols)`; [#22](https://github.com/demonodojo/questdb-rust/issues/22), corregido y verificado por psql):
+una fila por grupo según el `ORDER BY`.
 
 `limit`/`offset`/`page` se emiten como el `LIMIT m, n` de questdb-rust (desde la fila `m+1` hasta la `n`,
 sin `OFFSET`): `limit(20).offset(40)` genera `LIMIT 40, 60`; `offset(40)` solo genera `LIMIT 40, 2147483647`.
@@ -89,6 +89,7 @@ columnas cualificadas. Nombrar la tabla base con su nombre (`posts.id`) se reesc
 
 ```sal
 q = Query.from(&"posts").select(&"posts.id, users.name").order(&"users.name DESC")
+# o con Arel: .order(&Arel.desc(&"users.name"))
 q = Query.from(&"posts").select(&"id, title, views")
 counts = Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
 ```
@@ -116,8 +117,9 @@ Los valores de un `ON` o de un `where` sobre una columna de la tabla unida se ti
 esa tabla (se consultan todas las tablas unidas). `count`/`pluck`/`all`/`first` incluyen los joins;
 con joins, `delete_all`/`update_all` resuelven primero los ids y operan por `id IN (...)` (dos viajes).
 `HAVING` se añade con `having_raw(frag, val)` (agregado o alias, con `$1` en el fragmento) o
-`having_arel(&expr)` (columnas). El servidor solo lo evalúa si el SELECT lleva un agregado y la
-columna agrupada va sin cualificar (`user_id`, no `posts.user_id`).
+`having_arel(&expr)` (columnas). El servidor ya lo evalúa sin agregado en el SELECT y admite la
+columna agrupada cualificada ([#19](https://github.com/demonodojo/questdb-rust/issues/19), corregido);
+seawater mantiene la forma simple (`user_id` sin cualificar, agregado en el SELECT).
 `questdb-rust` admite `DELETE` multirfila con `WHERE`, `UPDATE` y `RETURNING` (lo usan `delete_all`,
 `destroy`, `save` y `model_update`), y `BEGIN`/`COMMIT`/`ROLLBACK` por conexión.
 
@@ -133,7 +135,9 @@ con `Query.where_arel(&expr)` o `Query.or_where_arel(&expr)` (OR del bloque acum
 `Arel.raw_col(frag, col, val)` (lo tipa; úsalo con booleanos), `Arel.frag(sql)` (sin parámetros),
 `Arel.cols(a, b)` / `Arel.col_cmp(a, op, b)` (columna con columna, para `ON`), `Arel.and(a, b)`,
 `Arel.or(a, b)`, `Arel.not(x)` y `Arel.all(&items)` / `Arel.any(&items)` con `items: List[Arel]`
-(lista vacía: `TRUE`/`FALSE`). Las columnas pueden ir cualificadas (`"posts.id"`).
+(lista vacía: `TRUE`/`FALSE`). `Arel.asc(col)` / `Arel.desc(col)` devuelven una especificación de
+`order` como `String` (columna base + dirección) para componer con `Query.order(...)`. Las columnas
+pueden ir cualificadas (`"posts.id"`).
 
 ```sal
 pub = Arel.eq(&"published", &"true")
@@ -141,8 +145,12 @@ q = Query.from(&"posts").where_arel(&Arel.and(&pub, &Arel.gt(&"views", &"100")))
 q = Query.from(&"posts").where(&"user_id", &"1").or_where_arel(&Arel.eq(&"user_id", &"2"))
 ```
 
-Subconsultas no correlacionadas (la correlacionada no está soportada): `where_in_query(col, &Query)`,
-`where_not_in_query`, `where_exists(&Query)` y `where_not_exists(&Query)`.
+Subconsultas no correlacionadas: `where_in_query(col, &Query)`, `where_not_in_query`,
+`where_exists(&Query)` y `where_not_exists(&Query)`. Un `EXISTS` SÍ puede correlacionarse (#20
+corregido) referenciando la tabla externa por su nombre, p. ej. `Arel.cols("users.id", "posts.user_id")`
+dentro de una subconsulta sobre `users` usada desde `posts`; `with_sub` renombra el alias interno de
+la subconsulta a `s` (`Arel.realias`) porque con `t` dentro y fuera el servidor falla al parsear; el `IN`
+correlacionado sigue rechazado por el servidor (#23). `DISTINCT ON`: `select(...).distinct_on(&"user_id")`.
 
 ```sal
 activos = Query.from(&"users").select(&"id").where(&"active", &"true")

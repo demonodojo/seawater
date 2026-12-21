@@ -153,15 +153,15 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(iq.params.len(), 2, 58)
     nq = Query.from(&"posts").where(&"published", &"true").where_not_in_query(&"id", &sub)
     f = f + ck_str(nq.to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"published\" = $1 AND t.\"id\" NOT IN (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = $2)", 59)
-    f = f + ck_str(Query.from(&"posts").where_exists(&sub).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = $1)", 60)
-    f = f + ck_str(Query.from(&"posts").where(&"a", &"1").where_not_exists(&sub).to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"a\" = $1 AND NOT EXISTS (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = $2)", 61)
+    f = f + ck_str(Query.from(&"posts").where_exists(&sub).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT s.\"c\" FROM \"t\" s WHERE s.\"c\" = $1)", 60)
+    f = f + ck_str(Query.from(&"posts").where(&"a", &"1").where_not_exists(&sub).to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"a\" = $1 AND NOT EXISTS (SELECT s.\"c\" FROM \"t\" s WHERE s.\"c\" = $2)", 61)
     ib = iq.compile(&schema)
     f = f + ck_str(ib.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE t.\"published\" = TRUE AND t.\"id\" IN (SELECT t.\"c\" FROM \"t\" t WHERE t.\"c\" = 2)", 62)
     f = f + ck_int(ib.params.len(), 0, 63)
 
     # Sin `select`, la subconsulta usa `*` en IN y `1` en EXISTS (lo que el servidor acepta en cada sitio).
     f = f + ck_str(Query.from(&"posts").where_in_query(&"id", &Query.from(&"u")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"id\" IN (SELECT * FROM \"u\" t)", 64)
-    f = f + ck_str(Query.from(&"posts").where_exists(&Query.from(&"u")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT 1 FROM \"u\" t)", 65)
+    f = f + ck_str(Query.from(&"posts").where_exists(&Query.from(&"u")).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT 1 FROM \"u\" s)", 65)
 
     # DISTINCT: se aplica a la proyección y no depende del orden de `select`/`distinct`.
     f = f + ck_str(Query.from(&"t").select(&"c").distinct().to_sql(), "SELECT DISTINCT t.\"c\" FROM \"t\" t", 66)
@@ -200,4 +200,41 @@ fn main() -> Int ! io, alloc
     cdb = cdq.bind(&schema, &cdq.count_distinct_sql(&"user_id"))
     f = f + ck_str(cdb.sql.clone(), "SELECT count(DISTINCT t.\"user_id\") FROM \"posts\" t WHERE t.\"published\" = TRUE", 83)
     f = f + ck_int(cdb.params.len(), 0, 84)
+    # DISTINCT ON (#22 verificado por psql 2026-12-09): una fila por grupo, primera según ORDER BY.
+    f = f + ck_str(Query.from(&"t").select(&"c, title").distinct_on(&"c").order(&"c, id DESC").to_sql(), "SELECT DISTINCT ON (t.\"c\") t.\"c\", t.\"title\" FROM \"t\" t ORDER BY t.\"c\", t.\"id\" DESC", 85)
+    f = f + ck_str(Query.from(&"t").distinct_on(&"c, user_id").to_sql(), "SELECT DISTINCT ON (t.\"c\", t.\"user_id\") t.* FROM \"t\" t", 86)
+    f = f + ck_str(Query.from(&"t").distinct().distinct_on(&"c").to_sql(), "SELECT DISTINCT ON (t.\"c\") t.* FROM \"t\" t", 87)
+    f = f + ck_str(Query.from(&"t").distinct_on(&"").to_sql(), "SELECT DISTINCT t.* FROM \"t\" t", 88)
+
+    # EXISTS correlacionado (#20): la referencia externa va por nombre de tabla y `sw_rebase`
+    # solo reescribe la tabla propia de la subconsulta.
+    citems = List.new[Arel]()
+    citems.push(Arel.cols(&"users.id", &"posts.user_id"))
+    citems.push(Arel.eq(&"users.active", &"true"))
+    corr = Query.from(&"users").where_arel(&Arel.all(&citems))
+    cq = Query.from(&"posts").where_exists(&corr)
+    f = f + ck_str(cq.to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT 1 FROM \"users\" s WHERE \"s\".\"id\" = \"posts\".\"user_id\" AND \"s\".\"active\" = $1)", 89)
+
+    # Fase 3 mínima: especificación de orden para `order()` (identificador sin comillas + dirección
+    # de lista fija; `order` entrecomilla y rebasa, así que el resultado de 92 lleva la columna `t.`).
+    f = f + ck_str(Arel.desc(&"views").clone(), "views DESC", 90)
+    f = f + ck_str(Arel.asc(&"posts.id").clone(), "id ASC", 91)
+    f = f + ck_str(Query.from(&"posts").distinct_on(&"user_id").order(&(Arel.asc(&"user_id") + ", " + Arel.desc(&"views"))).to_sql(), "SELECT DISTINCT ON (t.\"user_id\") t.* FROM \"posts\" t ORDER BY t.\"user_id\" ASC, t.\"views\" DESC", 92)
+    f = f + ck_str(Arel.desc(&"a; drop").clone(), "invalid_identifier DESC", 93)
+    f = f + ck_str(Query.from(&"posts").order(&(Arel.asc(&"user_id") + ", " + Arel.desc(&"views"))).to_sql(), "SELECT t.* FROM \"posts\" t ORDER BY t.\"user_id\" ASC, t.\"views\" DESC", 94)
+
+    # IN correlacionado (#23 cerrado en questdb-rust, verificado por psql 2026-12-10, build e1d50ba):
+    # igual que EXISTS, la referencia externa va por nombre de tabla; la subconsulta conserva el
+    # alias `t` (en IN el servidor ya no falla con `t` dentro y fuera, ni con la condición entre paréntesis).
+    iitems = List.new[Arel]()
+    iitems.push(Arel.cols(&"users.id", &"posts.user_id"))
+    iitems.push(Arel.eq(&"users.active", &"true"))
+    icorr = Query.from(&"users").select(&"id").where_arel(&Arel.all(&iitems))
+    iq2 = Query.from(&"posts").where_in_query(&"user_id", &icorr)
+    f = f + ck_str(iq2.to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"user_id\" IN (SELECT t.\"id\" FROM \"users\" t WHERE (\"t\".\"id\" = \"posts\".\"user_id\" AND \"t\".\"active\" = $1))", 95)
+    f = f + ck_str(Query.from(&"posts").where_not_in_query(&"user_id", &icorr).to_sql(), "SELECT t.* FROM \"posts\" t WHERE t.\"user_id\" NOT IN (SELECT t.\"id\" FROM \"users\" t WHERE (\"t\".\"id\" = \"posts\".\"user_id\" AND \"t\".\"active\" = $1))", 96)
+    icb = iq2.compile(&schema)
+    f = f + ck_str(icb.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE t.\"user_id\" IN (SELECT t.\"id\" FROM \"users\" t WHERE (\"t\".\"id\" = \"posts\".\"user_id\" AND \"t\".\"active\" = TRUE))", 97)
+    f = f + ck_int(icb.params.len(), 0, 98)
+
     f

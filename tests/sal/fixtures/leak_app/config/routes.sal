@@ -1,13 +1,20 @@
-import "seawater/router.sal"
-import "seawater/controller.sal"
+import "seawater/app.sal"
 import "app/controllers/pages_controller.sal"
 
-fn app_routes() -> Routes ! alloc
+enum App impl Application
+    WebApp
+
+static App.site() -> any[Application] ! alloc
+    WebApp
+
+method App.routes(&self) -> Routes ! alloc
     r = Routes.new()
     x = r.root(&"pages#home")
+    x = r.get(&"/missing-action", &"pages#missing")
+    x = r.get(&"/missing-controller", &"missing#home")
     r
 
-fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    if c.controller_is(&"pages") != 0
-        return pages_dispatch(c, db)
-    Response.not_found()
+method App.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Option[Response] ! io, alloc
+    match &c.controller
+        "pages" => Some(Pages.dispatch(c, db))
+        _ => None

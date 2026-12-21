@@ -28,46 +28,48 @@ salkit = { git = "https://github.com/demonodojo/salkit.git", version = "=0.2.1" 
 pgsal = { git = "https://github.com/demonodojo/pgsal.git", version = "=0.2.0" }
 seawater = { path = "$FW" }
 TOML
-    printf 'import "seawater/server.sal"\n\nfn main() -> Int ! io, alloc\n    sw_run()\n' > main.sal
+    printf 'import "seawater/server.sal"\nimport "config/routes.sal"\n\nfn main() -> Int ! io, alloc\n    Server.run(App.site())\n' > main.sal
     cat > config/routes.sal <<'SAL'
-import "seawater/router.sal"
-import "seawater/controller.sal"
+import "seawater/app.sal"
 import "app/controllers/pages_controller.sal"
 # seawater:imports
 
-fn app_routes() -> Routes ! alloc
+enum App impl Application
+    WebApp
+
+static App.site() -> any[Application] ! alloc
+    WebApp
+
+method App.routes(&self) -> Routes ! alloc
     r = Routes.new()
     x = r.root(&"pages#home")
     # seawater:routes
     r
 
-fn app_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+method App.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Option[Response] ! io, alloc
     match &c.controller
-        "pages" =>
-            return pages_dispatch(c, db)
+        "pages" => Some(Pages.dispatch(c, db))
         # seawater:dispatch
-        _ =>
-            ()
-    Response.not_found()
+        _ => None
 SAL
     cat > app/controllers/pages_controller.sal <<'SAL'
 import "seawater/controller.sal"
 
-fn pages_home(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+enum PagesController impl Controller
+    Pages
+
+static PagesController.home(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     c.render(&"pages/home", &"{\"title\":\"Bienvenido\"}")
 
-fn pages_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+method PagesController.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     match &c.action
-        "home" =>
-            return pages_home(c, db)
-        _ =>
-            ()
-    Response.not_found()
+        "home" => PagesController.home(c, db)
+        _ => Response.not_found()
 SAL
     printf '<!doctype html>\n<html><head><meta charset="utf-8"><title>{{ title }}</title></head>\n<body>{{{ yield }}}</body></html>\n' > app/views/layouts/application.html.tpl
     printf '<h1>{{ title }}</h1>\n' > app/views/pages/home.html.tpl
     for t in migrate:applied rollback:reverted; do
-      printf 'import "seawater/migrate.sal"\nimport "io/io.sal"\n\nfn main() -> Int ! io, alloc\n    db = Db.new()\n    n = db_%s(&mut db, &"db/migrate")\n    if n < 0\n        x = write_str_fd(2, &("error: " + db_last_error(&db) + "\\n"))\n        return 1\n    write_str_fd(1, &("ok: " + int_to_str(n) + "\\n"))\n' "$( [[ ${t%%:*} == migrate ]] && echo migrate || echo rollback )" > tasks/${t%%:*}.sal
+      printf 'import "seawater/migrate.sal"\nimport "io/io.sal"\n\nfn main() -> Int ! io, alloc\n    db = Db.new()\n    n = db_%s(&mut db, &"db/migrate")\n    if n < 0\n        x = Fd.new(2).write_str(&("error: " + db_last_error(&db) + "\\n"))\n        return 1\n    Fd.new(1).write_str(&("ok: " + int_to_str(n) + "\\n"))\n' "$( [[ ${t%%:*} == migrate ]] && echo migrate || echo rollback )" > tasks/${t%%:*}.sal
     done
     $SAL install
     echo "Aplicación creada en $name. Entra y ejecuta: seawater server" ;;
@@ -83,9 +85,22 @@ SAL
     case "$kind" in
       controller)
         mkdir -p app/views/$n
-        printf 'import "seawater/controller.sal"\n\nfn %s_index(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    c.render(&"%s/index", &"{}")\n\nfn %s_dispatch(c: &Ctx, db: &mut Db) -> Response ! io, alloc\n    match &c.action\n        "index" =>\n            return %s_index(c, db)\n        _ =>\n            ()\n    Response.not_found()\n' "$n" "$n" "$n" "$n" > app/controllers/${n}_controller.sal
+        cat > app/controllers/${n}_controller.sal <<SAL
+import "seawater/controller.sal"
+
+enum ${n^}Controller impl Controller
+    ${n^}
+
+static ${n^}Controller.index(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+    c.render(&"$n/index", &"{}")
+
+method ${n^}Controller.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+    match &c.action
+        "index" => ${n^}Controller.index(c, db)
+        _ => Response.not_found()
+SAL
         printf '<h1>%s#index</h1>\n' "$n" > app/views/$n/index.html.tpl
-        echo "Añade en config/routes.sal: el import, r.get(&\"/$n\", &\"$n#index\") y una rama de $n en app_dispatch (match &c.controller)." ;;
+        echo "Añade en config/routes.sal: el import, r.get(&\"/$n\", &\"$n#index\") y la rama \"$n\" => Some(${n^}.dispatch(c, db)) en App.dispatch." ;;
       scaffold)
         shift 2 || true
         T=${n}s; M=$n; C=${n^}
@@ -115,16 +130,19 @@ import "seawater/controller.sal"
 import "app/models/$M.sal"
 import "salkit/json.sal"
 
-fn ${T}_form_ctx(rec_json: &String, errors: &Kv, action: &String, verb: &String) -> String ! alloc
+enum ${T^}Controller impl Controller
+    ${T^}
+
+static ${T^}Controller.form_ctx(rec_json: &String, errors: &Kv, action: &String, verb: &String) -> String ! alloc
     "{\"$M\":" + rec_json.clone() + ",\"errors\":" + kv_to_json(errors) + ",\"form_action\":" + json_quote(action) + ",\"form_method\":" + json_quote(verb) + "}"
 
-fn ${T}_index(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static ${T^}Controller.index(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rows = $C.all(db)
     if c.wants_json() != 0
         return Response.json(rows)
     c.render(&"$T/index", &("{\"$T\":" + rows + "}"))
 
-fn ${T}_show(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static ${T^}Controller.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rec = $C.find(db, c.param_int(&"id"))
     if rec.persisted() == 0
         return Response.not_found()
@@ -132,38 +150,38 @@ fn ${T}_show(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
         return Response.json(rec.to_json())
     c.render(&"$T/show", &("{\"$M\":" + rec.to_json() + "}"))
 
-fn ${T}_new(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
-    c.render(&"$T/new", &${T}_form_ctx(&$C.default().to_json(), &Kv.new(), &"/$T", &"post"))
+static ${T^}Controller.new(c: &Ctx, db: &mut Db) -> Response ! io, alloc
+    c.render(&"$T/new", &${T^}Controller.form_ctx(&$C.default().to_json(), &Kv.new(), &"/$T", &"post"))
 
-fn ${T}_create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static ${T^}Controller.create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     rec = $C.build(&c.permit(&"$M", &"$permit"))
     if rec.valid() == 0
-        return c.render_status_view(422, &"$T/new", &${T}_form_ctx(&rec.to_json(), &rec.errors(), &"/$T", &"post"))
+        return c.render_status_view(422, &"$T/new", &${T^}Controller.form_ctx(&rec.to_json(), &rec.errors(), &"/$T", &"post"))
     saved = rec.save(db)
     if saved.persisted() == 0
         return Response.error(&db_last_error(db))
     x = c.flash_set(&"notice", "$C creado")
     Response.redirect(&("/$T/" + int_to_str(saved.id)))
 
-fn ${T}_edit(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static ${T^}Controller.edit(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rec = $C.find(db, c.param_int(&"id"))
     if rec.persisted() == 0
         return Response.not_found()
-    c.render(&"$T/edit", &${T}_form_ctx(&rec.to_json(), &Kv.new(), &("/$T/" + c.param(&"id")), &"patch"))
+    c.render(&"$T/edit", &${T^}Controller.form_ctx(&rec.to_json(), &Kv.new(), &("/$T/" + c.param(&"id")), &"patch"))
 
-fn ${T}_update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static ${T^}Controller.update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     id = c.param_int(&"id")
     rec = $C.build(&c.permit(&"$M", &"$permit"))
     rec.id = id
     if rec.valid() == 0
-        return c.render_status_view(422, &"$T/edit", &${T}_form_ctx(&rec.to_json(), &rec.errors(), &("/$T/" + int_to_str(id)), &"patch"))
+        return c.render_status_view(422, &"$T/edit", &${T^}Controller.form_ctx(&rec.to_json(), &rec.errors(), &("/$T/" + int_to_str(id)), &"patch"))
     saved = rec.save(db)
     if saved.persisted() == 0
         return Response.not_found()
     x = c.flash_set(&"notice", "$C actualizado")
     Response.redirect(&("/$T/" + int_to_str(id)))
 
-fn ${T}_destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+static ${T^}Controller.destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     rec = $C.find(db, c.param_int(&"id"))
     if rec.persisted() == 0
         return Response.not_found()
@@ -171,25 +189,16 @@ fn ${T}_destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     x = c.flash_set(&"notice", "$C eliminado")
     Response.redirect(&"/$T")
 
-fn ${T}_dispatch(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
+method ${T^}Controller.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     match &c.action
-        "index" =>
-            return ${T}_index(c, db)
-        "show" =>
-            return ${T}_show(c, db)
-        "new" =>
-            return ${T}_new(c, db)
-        "create" =>
-            return ${T}_create(c, db)
-        "edit" =>
-            return ${T}_edit(c, db)
-        "update" =>
-            return ${T}_update(c, db)
-        "destroy" =>
-            return ${T}_destroy(c, db)
-        _ =>
-            ()
-    Response.not_found()
+        "index" => ${T^}Controller.index(c, db)
+        "show" => ${T^}Controller.show(c, db)
+        "new" => ${T^}Controller.new(c, db)
+        "create" => ${T^}Controller.create(c, db)
+        "edit" => ${T^}Controller.edit(c, db)
+        "update" => ${T^}Controller.update(c, db)
+        "destroy" => ${T^}Controller.destroy(c, db)
+        _ => Response.not_found()
 SAL
         cat > app/views/$T/index.html.tpl <<TPL
 <h1>$T</h1>
@@ -219,17 +228,16 @@ TPL
         printf '<h1>Nuevo %s</h1>\n{%% render "%s/form" %%}\n' "$M" "$T" > app/views/$T/new.html.tpl
         printf '<h1>Editar %s</h1>\n{%% render "%s/form" %%}\n' "$M" "$T" > app/views/$T/edit.html.tpl
         # registro en config/routes.sal mediante los marcadores
-        if grep -q "seawater:routes" config/routes.sal; then
+        if grep -q 'method App.dispatch' config/routes.sal &&
+           grep -q '# seawater:imports' config/routes.sal &&
+           grep -q '# seawater:routes' config/routes.sal &&
+           grep -q '# seawater:dispatch' config/routes.sal; then
           sed -i "/# seawater:imports/i import \"app/controllers/${T}_controller.sal\"" config/routes.sal
           sed -i "/# seawater:routes/i\    x = r.resources(&\"$T\")" config/routes.sal
-          if grep -q 'match &c.controller' config/routes.sal; then
-            sed -i "/# seawater:dispatch/i\\        \"$T\" =>\n            return ${T}_dispatch(c, db)" config/routes.sal
-          else
-            sed -i "/# seawater:dispatch/i\    if c.controller_is(&\"$T\") != 0\n        return ${T}_dispatch(c, db)" config/routes.sal
-          fi
+          sed -i "/# seawater:dispatch/i\\        \"$T\" => Some(${T^}.dispatch(c, db))" config/routes.sal
           echo "scaffold $C listo y registrado en config/routes.sal. Ejecuta: seawater migrate"
         else
-          echo "scaffold $C creado. Faltan en config/routes.sal: import, r.resources(&\"$T\") y la rama de ${T}_dispatch"
+          echo "scaffold $C creado. Faltan en config/routes.sal: import, r.resources(&\"$T\") y la rama Some(${T^}.dispatch(c, db)) en App.dispatch"
         fi ;;
       model)
         shift 2 || true

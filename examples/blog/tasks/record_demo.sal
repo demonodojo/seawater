@@ -3,7 +3,7 @@ import "seawater/record.sal"
 import "io/io.sal"
 
 fn say(s: &String) -> Int ! io, alloc
-    write_str_fd(1, &(str_slice(s, 0, str_len(s)) + "\n"))
+    Fd.new(1).write_str(&(str_slice(s, 0, str_len(s)) + "\n"))
 
 fn main() -> Int ! io, alloc
     db = Db.new()

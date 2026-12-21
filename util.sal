@@ -72,11 +72,9 @@ method Kv.merge(&mut self, other: &Kv) -> Int ! alloc
     ks.len()
 
 method Kv.clear(&mut self) -> Int ! alloc
-    ks = self.keys()
-    for k in &ks
-        x = self.remove(k)
-    ks.len()
-
+    n = self.len()
+    self.d.clear()
+    n
 
 # ---------------------------------------------------------------- URL
 
@@ -105,13 +103,13 @@ fn sw_hexu(v: Int) -> Int
 # Decodifica %XX y '+' (form-urlencoded) a texto.
 fn url_decode(s: &String) -> String ! alloc
     n = str_len(s)
-    out = bytes_new(n + 1)
+    out = Bytes.new(n + 1)
     i = 0
     o = 0
     while i < n
         c = str_char(s, i)
         if c == 43
-            x = bytes_set_u8(out, o, 32)
+            x = out.set_u8(o, 32)
             o = o + 1
             i = i + 1
         elsif c == 37
@@ -122,22 +120,22 @@ fn url_decode(s: &String) -> String ! alloc
                 l = sw_hexv(str_char(s, i + 2))
             if h >= 0
                 if l >= 0
-                    x = bytes_set_u8(out, o, h * 16 + l)
+                    x = out.set_u8(o, h * 16 + l)
                     o = o + 1
                     i = i + 3
                 else
-                    x = bytes_set_u8(out, o, 37)
+                    x = out.set_u8(o, 37)
                     o = o + 1
                     i = i + 1
             else
-                x = bytes_set_u8(out, o, 37)
+                x = out.set_u8(o, 37)
                 o = o + 1
                 i = i + 1
         else
-            x = bytes_set_u8(out, o, c)
+            x = out.set_u8(o, c)
             o = o + 1
             i = i + 1
-    bytes_to_str(bytes_view(out, 0, o))
+    bytes_view(out, 0, o).to_str()
 
 fn sw_unreserved(c: Int) -> Int
     if c >= 48
@@ -162,24 +160,24 @@ fn sw_unreserved(c: Int) -> Int
 # Codifica para query string / form (espacio -> '+').
 fn url_encode(s: &String) -> String ! alloc
     n = str_len(s)
-    out = bytes_new(n * 3 + 1)
+    out = Bytes.new(n * 3 + 1)
     i = 0
     o = 0
     while i < n
         c = str_char(s, i)
         if sw_unreserved(c) != 0
-            x = bytes_set_u8(out, o, c)
+            x = out.set_u8(o, c)
             o = o + 1
         elsif c == 32
-            x = bytes_set_u8(out, o, 43)
+            x = out.set_u8(o, 43)
             o = o + 1
         else
-            x = bytes_set_u8(out, o, 37)
-            x = bytes_set_u8(out, o + 1, sw_hexu(c / 16))
-            x = bytes_set_u8(out, o + 2, sw_hexu(c % 16))
+            x = out.set_u8(o, 37)
+            x = out.set_u8(o + 1, sw_hexu(c / 16))
+            x = out.set_u8(o + 2, sw_hexu(c % 16))
             o = o + 3
         i = i + 1
-    bytes_to_str(bytes_view(out, 0, o))
+    bytes_view(out, 0, o).to_str()
 
 # "a=1&b=x%20y" -> kv. Las claves repetidas conservan la última.
 fn parse_query(q: &String) -> Kv ! alloc
@@ -235,16 +233,16 @@ fn sw_read_text(path: &String) -> String ! io, alloc
     read_file(path)
 
 fn bytes_hex(b: &Bytes, n: Int) -> String ! alloc
-    out = bytes_new(n * 2 + 1)
+    out = Bytes.new(n * 2 + 1)
     for i in 0..n
-        v = bytes_get_u8(b, i)
-        x = bytes_set_u8(out, i * 2, sw_hexc(v / 16))
-        x = bytes_set_u8(out, i * 2 + 1, sw_hexc(v % 16))
-    bytes_to_str(bytes_view(out, 0, n * 2))
+        v = b.get_u8(i)
+        x = out.set_u8(i * 2, sw_hexc(v / 16))
+        x = out.set_u8(i * 2 + 1, sw_hexc(v % 16))
+    bytes_view(out, 0, n * 2).to_str()
 
 fn str_to_bytes(s: &String) -> Bytes ! alloc
-    b = bytes_new(str_len(s) + 1)
-    x = str_bytes_copy(b, 0, s)
+    b = Bytes.new(str_len(s) + 1)
+    x = b.write_str(0, s)
     b
 
 # Comparación en tiempo constante.
