@@ -34,8 +34,8 @@ static PostsController.create(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     saved = rec.save(db)
     if saved.persisted() == 0
         return Response.error(&db_last_error(db))
-    x = c.flash_set(&"notice", "Post creado")
-    Response.redirect(&("/posts/" + int_to_str(saved.id)))
+    c.flash_set(&"notice", "Post creado")
+    Response.redirect(&("/posts/" + saved.id.to_str()))
 
 static PostsController.edit(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rec = Post.find(db, c.param_int(&"id"))
@@ -50,20 +50,20 @@ static PostsController.update(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     rec = Post.build(&attrs)
     rec.id = id
     if rec.valid() == 0
-        ctx = PostsController.form_ctx(&rec.to_json(), &rec.errors(), &("/posts/" + int_to_str(id)), &"patch")
+        ctx = PostsController.form_ctx(&rec.to_json(), &rec.errors(), &("/posts/" + id.to_str()), &"patch")
         return c.render_status_view(422, &"posts/edit", &ctx)
     saved = rec.save(db)
     if saved.persisted() == 0
         return Response.not_found()
-    x = c.flash_set(&"notice", "Post actualizado")
-    Response.redirect(&("/posts/" + int_to_str(id)))
+    c.flash_set(&"notice", "Post actualizado")
+    Response.redirect(&("/posts/" + id.to_str()))
 
 static PostsController.destroy(c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     rec = Post.find(db, c.param_int(&"id"))
     if rec.persisted() == 0
         return Response.not_found()
-    n = rec.destroy(db)
-    x = c.flash_set(&"notice", "Post eliminado")
+    rec.destroy(db)
+    c.flash_set(&"notice", "Post eliminado")
     Response.redirect(&"/posts")
 
 method PostsController.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
