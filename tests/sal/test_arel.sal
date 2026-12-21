@@ -237,4 +237,14 @@ fn main() -> Int ! io, alloc
     f = f + ck_str(icb.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE t.\"user_id\" IN (SELECT t.\"id\" FROM \"users\" t WHERE (\"t\".\"id\" = \"posts\".\"user_id\" AND \"t\".\"active\" = TRUE))", 97)
     f = f + ck_int(icb.params.len(), 0, 98)
 
+    # EXISTS cambia el alias, pero conserva literales, identificadores y columnas llamadas t.
+    lit = Query.from(&"users").where_raw(&"name = 'test.' AND active = $1", &"true")
+    f = f + ck_str(Query.from(&"posts").where_exists(&lit).to_sql(), "SELECT t.* FROM \"posts\" t WHERE EXISTS (SELECT 1 FROM \"users\" s WHERE name = 'test.' AND active = $1)", 99)
+    raw = Query.from(&"users").where_raw(&"t.name = 'it''s t. t \"t\".' AND post.id = t.id AND t = $1", &"1")
+    f = f + ck_str(Query.from(&"posts").where_not_exists(&raw).to_sql(), "SELECT t.* FROM \"posts\" t WHERE NOT EXISTS (SELECT 1 FROM \"users\" s WHERE s.name = 'it''s t. t \"t\".' AND post.id = s.id AND t = $1)", 100)
+
+    # Al desplazar los parámetros tampoco se reescriben los $1 entre comillas.
+    shifted = arel_shift(&"s.\"a\"\"$1\" = 'it''s $1' AND s.id = $1", 1)
+    f = f + ck_str(shifted, "s.\"a\"\"$1\" = 'it''s $1' AND s.id = $2", 101)
+
     f
