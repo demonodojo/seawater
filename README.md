@@ -44,6 +44,7 @@ si la acción no existe. Convierte las acciones en métodos estáticos, por ejem
 | `record.sal` | ORM dinámico: `Query.from(t).where(..).select(..).join(..).group(..).order(..).limit(..).all(db)` y `Record` (`find`, `save`, `changed`, `validates`, `has_many`, `belongs_to`) |
 | `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/in_list/not_in/between`, `Arel.is_null/raw/raw_col/cols/col_cmp/frag`, `Arel.always/never`, `Arel.and/or/not/all/any`; se añaden con `Query.where_arel`/`or_where_arel`/`having_arel` |
 | `migrate.sal` | `db_migrate`, `db_rollback` con `schema_migrations` |
+| `util.sal` | `Kv` (mapa de cadenas sobre `Dict`: `Kv.from({title: "Hola"})`, `for k, v in kv.d.items()`), `json_object`, `kv_to_json`, URL y HTML |
 | `session.sal` | cookie firmada HMAC-SHA-256, flash, token CSRF |
 | `app.sal` / `server.sal` | pipeline (404/405, estáticos, CSRF, log) y servidor `Server.run(App.site())` |
 

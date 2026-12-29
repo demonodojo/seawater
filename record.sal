@@ -197,9 +197,9 @@ method Query.schema(&self, db: &mut Db) -> Kv ! io, alloc
     sc = db_schema(db, &self.table)
     for tab in &self.jtabs
         s2 = db_schema(db, tab)
-        for k in s2.keys()
-            if sc.has(&k) == 0
-                x = sc.set(&k, s2.get(&k))
+        for k, v in s2.d.items()
+            if k not in sc.d
+                sc.d.put(k, v.clone())
     sc
 
 method Query.with_cond(&self, cond: String, ps: List[String], cols: List[String]) -> Query ! alloc
@@ -681,13 +681,13 @@ method Query.update_all(&self, db: &mut Db, attrs: &Kv) -> Int ! io, alloc
     cols = List.new[String]()
     sets = ""
     k = 0
-    for key in attrs.keys()
-        if sw_ident_ok(&key) != 0
-            ps.push(attrs.get(&key))
+    for key, val in attrs.d.items()
+        if sw_ident_ok(key) != 0
+            ps.push(val.clone())
             cols.push(key.clone())
             if k > 0
                 sets = sets + ", "
-            sets = sets + sw_ident(&key) + " = $" + int_to_str(ps.len())
+            sets = sets + sw_ident(key) + " = $" + int_to_str(ps.len())
             k = k + 1
     if k == 0
         return 0
@@ -784,12 +784,11 @@ method Record.raw_json(&self) -> String ! alloc
 # Nombres de columnas (sin id) cuyo valor difiere del cargado.
 method Record.changed(&self) -> List[String] ! alloc
     out = List.new[String]()
-    ks = self.attrs.keys()
-    for k in &ks
+    for k, v in self.attrs.d.items()
         if str_eq(k, &"id") == 0
             if self.orig.has(k) == 0
                 out.push(k.clone())
-            elsif str_eq(&self.attrs.get(k), &self.orig.get(k)) == 0
+            elsif str_eq(v, &self.orig.get(k)) == 0
                 out.push(k.clone())
     out
 
@@ -872,16 +871,15 @@ method Record.save(&mut self, db: &mut Db) -> Int ! io, alloc
     else
         cols = ""
         vals = ""
-        ks2 = self.attrs.keys()
         k2 = 0
-        for col2 in &ks2
+        for col2, val2 in self.attrs.d.items()
             if schema.has(col2) != 0
                 if str_eq(col2, &"id") == 0
                     if k2 > 0
                         cols = cols + ", "
                         vals = vals + ", "
                     cols = cols + sw_ident(col2)
-                    vals = vals + sw_sql_literal(&schema.get(col2), &self.attrs.get(col2))
+                    vals = vals + sw_sql_literal(&schema.get(col2), val2)
                     k2 = k2 + 1
         ins = ""
         if k2 == 0
@@ -921,16 +919,9 @@ method Record.belongs_to(&self, db: &mut Db, parent: &String, fk: &String) -> Re
 
 # ---------------------------------------------------------------- serialización
 
-fn rec_kv_json(kv: &Kv) -> String ! alloc
-    parts = List.new[String]()
-    for k in kv.keys()
-        v = kv.get(&k)
-        parts.push(jb_kv(&k, &json_quote(&v)))
-    jb_obj(&jb_join(&parts))
-
 # Tal como vino de la base si no hay cambios (conserva los tipos); si no, desde los atributos (todo texto).
 method Record.to_json(&self) -> String ! alloc
     if self.persisted() != 0
         if self.changed().len() == 0
             return self.raw_json.clone()
-    rec_kv_json(&self.attrs)
+    kv_to_json(&self.attrs)

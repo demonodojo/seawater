@@ -77,8 +77,11 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 ## Mapas de cadenas
 
 - Se usa `Kv` (`util.sal`), un `struct` sobre `Dict[String, String]`: `kv.get(&k)`, `kv.set(&k, v)`, `kv.has(&k)`, `kv.remove(&k)`, `kv.len()`, `kv.merge(&otro)`, `kv.clear()`.
-- Para recorrerlo: `ks = kv.keys()` (lista de salkit, **ordenada alfabéticamente**) y `kv.get(sk_sl_get(&ks, i))`. No dependas del orden de inserción.
-- Las copias de un `Kv` comparten los datos. No se puede guardar un `Kv` en un `vec` (solo guarda `Int`): usa un campo de struct.
+- Constrúyelo con un literal cuando conozcas las claves: `Kv.from({title: "Hola", "X-Frame-Options": "DENY"})`; con la clave en una variable, `{[k]: v}` (`{k: v}` tiene la clave `"k"`).
+- Para recorrerlo: `for k, v in kv.d.items()`, que presta clave y valor sin copiarlos, en orden de inserción. `kv.keys()` devuelve una copia ordenada alfabéticamente: úsala si el orden importa (la firma de la sesión) o si cambias el `Kv` dentro del bucle.
+- Un objeto JSON se arma con `json_object(&{post: rec.to_json(), title: json_quote(&t)})` (los valores ya son JSON) o con `kv_to_json(&kv)` (los valores son texto). No concatenes llaves y comillas a mano.
+- `d[k]` provoca un pánico si falta la clave: usa `d.get(k, defecto)` o `k in d`. Con `k: &String`, escribe con `d.put(k, v)`: `d[k] = v` pide una `String`.
+- `kv.clone()` copia los datos: las dos copias son independientes.
 - `Option` (que devuelve `dict_get`) se define en `util.sal`; el preludio de sal no se resuelve desde las apps.
 
 ## Propiedad (errores frecuentes)

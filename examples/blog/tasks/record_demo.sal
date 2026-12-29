@@ -59,6 +59,4 @@ fn main() -> Int ! io, alloc
     0
 
 fn kv_one(k: &String, v: String) -> Kv ! alloc
-    kv = Kv.new()
-    x = kv.set(k, v)
-    kv
+    Kv.from({[k]: v})

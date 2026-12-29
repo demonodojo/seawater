@@ -2,8 +2,10 @@
 #
 # `Kv` es un mapa `String -> String` (parámetros, cabeceras, cookies, sesión, flash, atributos).
 # Envuelve un `Dict[String, String]` de sal: el `Kv` es dueño de sus datos y se pasa por préstamo.
-# `keys()` devuelve las claves ordenadas, de modo que recorrerlo es determinista:
-#   ks = kv.keys()  ;  i < ks.len()  ;  k = ks.get(i)  ;  kv.get(k)
+# Se construye con un literal y se recorre sin copiar, en orden de inserción:
+#   kv = Kv.from({title: "Hola", "X-Frame-Options": "DENY"})
+#   for k, v in kv.d.items() ...          # k y v son `&String`
+# `keys()` devuelve una copia de las claves en orden alfabético.
 #
 # El preludio de sal no se inyecta: `Option` y `Result` (los de `Dict.get` y de la reflexión) llegan
 # de `reflect/reflect.sal`, que los recibe de sal por no importar nada. Si tu aplicación importa
@@ -13,6 +15,7 @@ import "io/io.sal"
 import "salkit/fsx.sal"
 import "salkit/strbuf.sal"
 import "salkit/int.sal"
+import "salkit/json.sal"
 import "reflect/reflect.sal"
 
 struct Kv
@@ -21,25 +24,25 @@ struct Kv
 init Kv() ! alloc
     Kv(Dict.new[String, String]())
 
+# Un `Kv` con las entradas de `d`, que pasa a ser suyo: `Kv.from({title: "Hola"})`.
+static Kv.from(d: Dict[String, String]) -> Kv
+    Kv(d)
+
 method Kv.len(&self) -> Int
     self.d.len()
 
 method Kv.has(&self, key: &String) -> Int
-    if self.d.has(key)
+    if key in self.d
         1
     else
         0
 
 # Valor o "" si no existe.
 method Kv.get(&self, key: &String) -> String ! alloc
-    match self.d.get(key)
-        Some(v) => v
-        None => ""
+    self.d.get(key, "")
 
 method Kv.get_or(&self, key: &String, dflt: &String) -> String ! alloc
-    match self.d.get(key)
-        Some(v) => v
-        None => dflt.clone()
+    self.d.get(key, dflt.clone())
 
 method Kv.get_int(&self, key: &String) -> Int
     match self.d.get(key)
@@ -66,10 +69,8 @@ method Kv.keys(&self) -> List[String] ! alloc
 
 # Copia las entradas de `other` (las de esta clave se reemplazan).
 method Kv.merge(&mut self, other: &Kv) -> Int ! alloc
-    ks = other.keys()
-    for k in &ks
-        x = self.set(k, other.get(k))
-    ks.len()
+    self.d.update(other.d.copy())
+    other.len()
 
 method Kv.clear(&mut self) -> Int ! alloc
     n = self.len()
@@ -189,12 +190,28 @@ fn parse_query(q: &String) -> Kv ! alloc
         e = sk_index_of(p, &"=")
         if e >= 0
             k = url_decode(&str_slice(p, 0, e))
-            v = url_decode(&str_slice(p, e + 1, str_len(p)))
-            x = kv.set(&k, v)
+            kv.d[k] = url_decode(&str_slice(p, e + 1, str_len(p)))
         elsif str_len(p) > 0
             k = url_decode(p)
-            x = kv.set(&k, "")
+            kv.d[k] = ""
     kv
+
+# ---------------------------------------------------------------- JSON
+
+# Objeto JSON a partir de `clave -> valor ya en JSON`, en el orden del diccionario:
+#   json_object(&{post: rec.to_json(), title: json_quote(&t)})
+fn json_object(fields: &Dict[String, String]) -> String ! alloc
+    parts = List.new[String]()
+    for k, v in fields.items()
+        parts.push(jb_kv(k, v))
+    jb_obj(&jb_join(&parts))
+
+# Objeto JSON con los valores de `kv` como cadenas.
+fn kv_to_json(kv: &Kv) -> String ! alloc
+    parts = List.new[String]()
+    for k, v in kv.d.items()
+        parts.push(jb_kv(k, &json_quote(v)))
+    jb_obj(&jb_join(&parts))
 
 # ---------------------------------------------------------------- HTML
 

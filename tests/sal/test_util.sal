@@ -29,4 +29,24 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(kv.clear(), 0, 18)
     x = kv.set(&"a", "otra")
     f = f + ck_str(kv.get(&"a"), "otra", 19)
+    # literal, recorrido en orden de inserción, mezcla y JSON
+    lit = Kv.from({z: "1", "X-A": "a\"b"})
+    f = f + ck_int(lit.len(), 2, 20)
+    f = f + ck_str(kv_to_json(&lit), "{\"z\":\"1\",\"X-A\":\"a\\\"b\"}", 21)
+    more = Kv.from({b: "2", z: "9"})
+    f = f + ck_int(lit.merge(&more), 2, 22)
+    seen = ""
+    for k, v in lit.d.items()
+        seen = seen + k + "=" + v + ";"
+    f = f + ck_str(seen, "z=9;X-A=a\"b;b=2;", 23)
+    f = f + ck_int(more.len(), 2, 24)
+    f = f + ck_str(lit.keys().get(0).clone(), "X-A", 25)
+    f = f + ck_str(lit.get_or(&"nada", &"def"), "def", 26)
+    f = f + ck_int(lit.remove(&"z"), 1, 27)
+    f = f + ck_int(lit.remove(&"z"), 0, 28)
+    f = f + ck_str(json_object(&{n: "1", o: kv_to_json(&more)}), "{\"n\":1,\"o\":{\"b\":\"2\",\"z\":\"9\"}}", 29)
+    f = f + ck_str(json_object(&Dict.new[String, String]()), "{}", 30)
+    copia = more.clone()
+    x = copia.set(&"b", "otro")
+    f = f + ck_str(more.get(&"b"), "2", 31)
     f

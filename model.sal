@@ -25,21 +25,21 @@ import "pgsal/pg.sal"
 import "salkit/json.sal"
 import "reflect/reflect.sal"
 
-# Conexión viva, último error, nº de conexiones y caché de esquema (lista plana: tabla, "col:tipo,...").
+# Conexión viva, último error, nº de conexiones y caché de esquema (tabla -> columna -> tipo).
 struct Db
     conn: PgConn
     err: String
     conns: Int
-    schema: List[String]
+    schema: Dict[String, Kv]
 
 init Db() ! alloc
-    Db(PgConn(0 - 1, ""), "", 0, List.new[String]())
+    Db(PgConn(0 - 1, ""), "", 0, Dict.new[String, Kv]())
 
 # `Db` de una petición: reutiliza el socket del proceso y deja que los resultados, los errores y
 # la caché de esquema vivan en la región de la petición. Solo el fd vuelve al `Db` del proceso
 # (`adopt`); la caché no se hereda para no compartir punteros entre regiones.
 static Db.scoped(base: &Db) -> Db ! alloc
-    Db(PgConn(base.conn.fd, ""), "", base.conns, List.new[String]())
+    Db(PgConn(base.conn.fd, ""), "", base.conns, Dict.new[String, Kv]())
 
 method Db.adopt(&mut self, fd: Int) -> Int ! alloc
     if fd != self.conn.fd
@@ -552,13 +552,13 @@ fn model_create(db: &mut Db, table: &String, attrs: &Kv) -> String ! io, alloc
     cols = ""
     vals = ""
     k = 0
-    for key in attrs.keys()
-        if sw_ident_ok(&key) != 0
+    for key, val in attrs.d.items()
+        if sw_ident_ok(key) != 0
             if k > 0
                 cols = cols + ", "
                 vals = vals + ", "
-            cols = cols + sw_ident(&key)
-            vals = vals + sw_sql_literal(&schema.get(&key), &attrs.get(&key))
+            cols = cols + sw_ident(key)
+            vals = vals + sw_sql_literal(&schema.get(key), val)
             k = k + 1
     ins = ""
     if k == 0
@@ -580,11 +580,11 @@ fn model_update(db: &mut Db, table: &String, id: Int, attrs: &Kv) -> String ! io
         return ""
     sets = ""
     k = 0
-    for key in attrs.keys()
-        if sw_ident_ok(&key) != 0
+    for key, val in attrs.d.items()
+        if sw_ident_ok(key) != 0
             if k > 0
                 sets = sets + ", "
-            sets = sets + sw_ident(&key) + " = " + sw_sql_literal(&schema.get(&key), &attrs.get(&key))
+            sets = sets + sw_ident(key) + " = " + sw_sql_literal(&schema.get(key), val)
             k = k + 1
     if k == 0
         return model_find(db, table, id)
@@ -741,40 +741,24 @@ fn errors_any(errors: &Kv) -> Int
 
 # ---------------------------------------------------------------- esquema y transacciones
 
-fn db_schema_cached(cache: &List[String], table: &String) -> String ! alloc
-    i = 0
-    while i + 1 < cache.len()
-        if str_eq(cache.get(i), table) != 0
-            return cache.get(i + 1).clone()
-        i = i + 2
-    ""
-
 # Columnas de una tabla como Kv `columna -> tipo` (information_schema), con caché en `Db.schema`.
 # En una petición la caché es la del `Db` local (`Db.scoped`), así que muere con la región.
 fn db_schema(db: &mut Db, table: &String) -> Kv ! io, alloc
+    match db.schema.get(table)
+        Some(hit) =>
+            return hit
+        None =>
+            ()
     out = Kv.new()
-    hit = db_schema_cached(&db.schema, table)
-    if str_len(&hit) == 0
-        ps = List.new[String]()
-        x = sk_sl_push(&mut ps, table.clone())
-        r = db_query_p(db, &"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", &ps)
-        if r.is_ok() == 0
-            return out
-        s = ""
-        for i in 0..r.rows()
-            if i > 0
-                s = s + ","
-            s = s + r.get(i, 0) + ":" + r.get(i, 1)
-        db.schema.push(table.clone())
-        db.schema.push(s)
-        hit = db_schema_cached(&db.schema, table)
-    parts = sk_split_char(&hit, 44)
-    for p in &parts
-        c = sk_index_of(p, &":")
-        if c > 0
-            k = str_slice(p, 0, c)
-            v = str_slice(p, c + 1, str_len(p))
-            x2 = out.set(&k, v)
+    ps = List.new[String]()
+    x = sk_sl_push(&mut ps, table.clone())
+    r = db_query_p(db, &"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", &ps)
+    if r.is_ok() == 0
+        return out
+    for i in 0..r.rows()
+        x2 = out.set(&r.get(i, 0), r.get(i, 1))
+    if out.len() > 0
+        db.schema.put(table, out.clone())
     out
 
 fn db_begin(db: &mut Db) -> String ! io, alloc
@@ -829,15 +813,14 @@ fn model_json(id: Int, attrs: &Kv, numeric: &String) -> String ! alloc
     nums = sk_split_char(numeric, 44)
     parts = List.new[String]()
     parts.push(jb_kv(&"id", &int_to_str(id)))
-    for k in attrs.keys()
-        v = attrs.get(&k)
-        if sk_sl_contains(&nums, &k) != 0
-            if sw_is_number(&v) != 0
-                parts.push(jb_kv(&k, &v))
+    for k, v in attrs.d.items()
+        if sk_sl_contains(&nums, k) != 0
+            if sw_is_number(v) != 0
+                parts.push(jb_kv(k, v))
             else
-                parts.push(jb_kv(&k, &"null"))
+                parts.push(jb_kv(k, &"null"))
         else
-            parts.push(jb_kv(&k, &json_quote(&v)))
+            parts.push(jb_kv(k, &json_quote(v)))
     jb_obj(&jb_join(&parts))
 
 # ---------------------------------------------------------------- columnas por reflexión

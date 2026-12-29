@@ -32,9 +32,7 @@ fn scalar(db: &mut Db, sql: &String) -> Int ! io, alloc
     sk_parse_int(&db_scalar_p(db, sql, &List.new[String]()))
 
 fn kv_one(k: &String, v: String) -> Kv ! alloc
-    kv = Kv.new()
-    x = kv.set(k, v)
-    kv
+    Kv.from({[k]: v})
 
 fn main() -> Int ! io, alloc
     f = 0

@@ -28,11 +28,7 @@ fn main() -> Int ! io, alloc
     f = f + ck_int(sk_contains(&wm, &"jsonb_agg(c) FROM \"comments\" c WHERE c.\"post_id\" = t.id), '[]'::jsonb) AS \"comments\" FROM"), 1, 13)
 
     # compilación con tipos de columna (information_schema -> literales SQL)
-    schema = Kv.new()
-    x = schema.set(&"id", "bigint")
-    x = schema.set(&"published", "boolean")
-    x = schema.set(&"title", "text")
-    x = schema.set(&"views", "bigint")
+    schema = Kv.from({id: "bigint", published: "boolean", title: "text", views: "bigint"})
     tb = Query.from(&"posts").where(&"id", &"7").where(&"published", &"true").where(&"title", &"42").compile(&schema)
     f = f + ck_str(tb.sql.clone(), "SELECT t.* FROM \"posts\" t WHERE t.\"id\" = 7 AND t.\"published\" = TRUE AND t.\"title\" = '42'", 14)
     f = f + ck_int(tb.params.len(), 0, 15)

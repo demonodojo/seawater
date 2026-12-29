@@ -71,6 +71,5 @@ fn flash_take(session: &mut Kv) -> Kv ! alloc
     ks = session.keys()
     for k in &ks
         if sk_starts_with(k, &"flash.") != 0
-            x = fl.set(&str_slice(k, 6, str_len(k)), session.get(k))
-            y = session.remove(k)
+            x = fl.set(&str_slice(k, 6, str_len(k)), session.d.pop(k, ""))
     fl

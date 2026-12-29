@@ -59,7 +59,7 @@ static PostsController.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
         return Response.not_found()
     if c.wants_json() != 0
         return Response.json(rec.to_json())
-    c.render(&"posts/show", &("{\"post\":" + rec.to_json() + "}"))
+    c.render(&"posts/show", &json_object(&{post: rec.to_json()}))
 
 method PostsController.dispatch(&self, c: &mut Ctx, db: &mut Db) -> Response ! io, alloc
     match &c.action
@@ -102,9 +102,8 @@ Vistas desde el controlador:
   validación).
 - `c.render_plain(&"posts/_list", &ctx_json)` — sin layout, para fragmentos AJAX.
 
-`ctx_json` es un objeto JSON en texto. En sal las llaves son literales: `"{\"title\":\"x\"}"`. Usa las
-ayudas de `salkit/json.sal` (`jb_kv`, `jb_obj`, `json_quote`, `kv_to_json`) en lugar de concatenar
-comillas a mano. `c.render` fusiona `ctx_json` con los globales (`flash`, `csrf_token`, `csrf_field`,
+`ctx_json` es un objeto JSON en texto. Ármalo con `json_object(&{title: json_quote(&t), errors: kv_to_json(&e)})`
+(los valores del diccionario ya son JSON) en lugar de concatenar comillas a mano. `c.render` fusiona `ctx_json` con los globales (`flash`, `csrf_token`, `csrf_field`,
 `path`, `params`, `logged_in`); manda el tuyo si hay colisión.
 
 ## Sesión, flash y CSRF
