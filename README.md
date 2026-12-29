@@ -15,7 +15,7 @@ miapp/
   tasks/migrate.sal             sal run tasks/migrate.sal
 ```
 
-## Aplicaciones en Sal 0.9.1
+## Aplicaciones en Sal 0.10.1
 
 `main.sal` importa `seawater/server.sal` y `config/routes.sal` y llama a `Server.run(App.site())`.
 El servidor recibe un `any[Application]` y se puede probar en proceso con
@@ -82,7 +82,7 @@ seawater generate model|controller ...
 
 - Cada app declara en su `Sal.toml` las dependencias `io`, `salkit`, `pgsal` y `seawater` (el resolutor de sal usa la raíz).
   `pgsal` es el cliente PostgreSQL Wire; el servidor es `questdb-rust` (puerto `8812` por defecto).
-  Se fija `pgsal = 0.2.0` y `salkit = 0.2.1` mediante dependencias Git; `sal install` descarga las releases sin necesitar clones vecinos. Usa un compilador SAL compatible con 0.9 y con las funcionalidades de seawater (`Reflect`, `@arena`).
+  Se fija `pgsal = 0.2.0` y `salkit = 0.2.1` mediante dependencias Git; `sal install` descarga las releases sin necesitar clones vecinos. Usa un compilador SAL compatible con 0.10 y con las funcionalidades de seawater (`Reflect`, `@arena`).
 - `Server.serve` lanza `SEAWATER_CONCURRENCY` hilos (8 por defecto) que aceptan conexiones del mismo socket
   mientras vive el servidor: una conexión lenta solo ocupa su hilo. Cada petición abre su propia conexión
   a QuestDB al primer uso y la cierra al terminar.
@@ -93,7 +93,7 @@ seawater generate model|controller ...
 
 ## Tests
 
-GitHub Actions ejecuta `.github/workflows/ci.yml` en cada PR y push a `main`, con SAL v0.9.1 y una revisión fija de QuestDB-Rust. Compila el framework y el ejemplo, ejecuta `sal test` (incluidos generadores e instrumentación) y exige una integración real con la base (`SEAWATER_REQUIRE_DB=1`).
+GitHub Actions ejecuta `.github/workflows/ci.yml` en cada PR y push a `main`, con SAL v0.10.1 y una revisión fija de QuestDB-Rust. Compila el framework y el ejemplo, ejecuta `sal test` (incluidos generadores e instrumentación) y exige una integración real con la base (`SEAWATER_REQUIRE_DB=1`).
 
 `sal install && sal test` (útil, router, vistas, sesión/modelo, pipeline, generadores). Requiere el `sal` actual (`sal/target/debug/sal`), no el de `~/.cargo/bin`; para el compilador de `test_instrument.sal` se puede fijar `SAL_BIN`.
 
