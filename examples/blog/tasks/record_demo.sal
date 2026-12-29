@@ -10,7 +10,7 @@ fn main() -> Int ! io, alloc
     e = db_exec(&mut db, &"DROP TABLE IF EXISTS rd_comments; DROP TABLE IF EXISTS rd_articles")
     e = db_exec(&mut db, &"CREATE TABLE rd_articles (id bigserial PRIMARY KEY, title text NOT NULL, slug text, views bigint, price numeric, published boolean DEFAULT false, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())")
     e = db_exec(&mut db, &"CREATE TABLE rd_comments (id bigserial PRIMARY KEY, article_id bigint, body text)")
-    rules = "title:presence,length=3..40;slug:unique;price:numeric"
+    rules = {title: {presence: "true", length: "3..40"}, slug: {unique: "true"}, price: {numeric: "true"}}
 
     a = Record.build(&"rd_articles", &Kv.new())
     x = a.validates(&rules)
@@ -59,6 +59,4 @@ fn main() -> Int ! io, alloc
     0
 
 fn kv_one(k: &String, v: String) -> Kv ! alloc
-    kv = Kv.new()
-    x = kv.set(k, v)
-    kv
+    Kv.from({[k]: v})

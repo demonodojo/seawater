@@ -44,9 +44,7 @@ fn main() -> Int ! io, alloc
     f = f + ck_str(j2.to_sql(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" \"users\" ON \"users\".\"active\" = $1 INNER JOIN \"teams\" \"teams\" ON \"teams\".\"public\" = $2 WHERE t.\"a\" = $3", 17)
 
     # Tipado con el esquema de las tablas unidas: cada valor como literal de su columna.
-    schema = Kv.new()
-    x = schema.set(&"id", "bigint")
-    x = schema.set(&"active", "boolean")
+    schema = Kv.from({id: "bigint", active: "boolean"})
     b = Query.from(&"posts").join(&"users", &Arel.eq(&"users.active", &"true")).where(&"id", &"7").compile(&schema)
     f = f + ck_str(b.sql.clone(), "SELECT t.* FROM \"posts\" t INNER JOIN \"users\" \"users\" ON \"users\".\"active\" = TRUE WHERE t.\"id\" = 7", 18)
     f = f + ck_int(b.params.len(), 0, 19)

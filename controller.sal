@@ -98,13 +98,6 @@ init Ctx(raw: &String, routes: &Routes, secret: &String, views_dir: &String) ! i
 
 # ---------------------------------------------------------------- JSON
 
-fn kv_to_json(kv: &Kv) -> String ! alloc
-    parts = List.new[String]()
-    for k in kv.keys()
-        v = kv.get(&k)
-        parts.push(jb_kv(&k, &json_quote(&v)))
-    jb_obj(&jb_join(&parts))
-
 # Une dos objetos JSON de texto "{...}" y "{...}" en uno (claves del primero tienen prioridad al leer).
 fn json_merge_objects(a: &String, b: &String) -> String ! alloc
     ia = str_slice(a, 1, str_len(a) - 1)
@@ -122,14 +115,15 @@ fn csrf_field_html(token: &String) -> String ! alloc
 
 # Variables disponibles en toda plantilla: flash, csrf_token, csrf_field, path, params.
 method Ctx.globals(&self) -> String ! alloc
-    parts = List.new[String]()
-    parts.push(jb_kv(&"flash", &kv_to_json(&self.flash)))
-    parts.push(jb_kv(&"csrf_token", &json_quote(&self.csrf)))
-    parts.push(jb_kv(&"csrf_field", &json_quote(&csrf_field_html(&self.csrf))))
-    parts.push(jb_kv(&"path", &json_quote(&self.req.path)))
-    parts.push(jb_kv(&"params", &kv_to_json(&self.req.params)))
-    parts.push(jb_kv(&"logged_in", &json_quote(&self.session.get(&"user_id"))))
-    jb_obj(&jb_join(&parts))
+    vars = {
+        flash: kv_to_json(&self.flash),
+        csrf_token: json_quote(&self.csrf),
+        csrf_field: json_quote(&csrf_field_html(&self.csrf)),
+        path: json_quote(&self.req.path),
+        params: kv_to_json(&self.req.params),
+        logged_in: json_quote(&self.session.get(&"user_id")),
+    }
+    json_object(&vars)
 
 # Renderiza app/views/<name>.html.tpl dentro de layouts/<layout>. `ctx_json` es un objeto JSON "{...}".
 method Ctx.render_with_layout(&self, name: &String, layout: &String, ctx_json: &String) -> Response ! io, alloc

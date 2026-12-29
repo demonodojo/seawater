@@ -48,7 +48,8 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - Un modelo tipado implementa `Model[T]` (`model.sal`): escribe `table`, `id`, `attrs`, `build` (y si quiere `rules`, `numeric_fields`); el resto lo da el protocolo. No copies `save`/`valid`/`to_json` entre modelos: si falta algo común, añádelo como método provisto del protocolo.
 - Un método provisto y un `static` del mismo nombre chocan (`Tipo__nombre`): por eso el protocolo usa `load`/`list` y el modelo expone `static T.find`/`T.all`.
 - Límites actuales de sal: no se admiten comentarios dentro del cuerpo de un `protocol` (E_PARSE); dos tipos del mismo módulo con el mismo protocolo con métodos provistos dan E_TYPE ("expected &B, found &A"): un modelo por módulo.
-- Las validaciones van por `validate_rules` / `validate_unique` (las comparte `Record`).
+- Las validaciones son un diccionario campo -> regla -> argumento (`{title: {presence: "true", length: "3..80"}, slug: {unique: "true"}}`) y van por `validate_rules` / `validate_unique` (las comparte `Record`).
+- Una validación propia es una regla `{method: "nombre"}`: redefine `check(&self, name)` con un `match name` que llame al método, que devuelve `""` o el mensaje. Solo en modelos tipados: `Record` ignora `method`.
 
 ## Consultas
 
@@ -77,8 +78,11 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 ## Mapas de cadenas
 
 - Se usa `Kv` (`util.sal`), un `struct` sobre `Dict[String, String]`: `kv.get(&k)`, `kv.set(&k, v)`, `kv.has(&k)`, `kv.remove(&k)`, `kv.len()`, `kv.merge(&otro)`, `kv.clear()`.
-- Para recorrerlo: `ks = kv.keys()` (lista de salkit, **ordenada alfabéticamente**) y `kv.get(sk_sl_get(&ks, i))`. No dependas del orden de inserción.
-- Las copias de un `Kv` comparten los datos. No se puede guardar un `Kv` en un `vec` (solo guarda `Int`): usa un campo de struct.
+- Constrúyelo con un literal cuando conozcas las claves: `Kv.from({title: "Hola", "X-Frame-Options": "DENY"})`; con la clave en una variable, `{[k]: v}` (`{k: v}` tiene la clave `"k"`).
+- Para recorrerlo: `for k, v in kv.d.items()`, que presta clave y valor sin copiarlos, en orden de inserción. `kv.keys()` devuelve una copia ordenada alfabéticamente: úsala si el orden importa (la firma de la sesión) o si cambias el `Kv` dentro del bucle.
+- Un objeto JSON se arma con `json_object(&{post: rec.to_json(), title: json_quote(&t)})` (los valores ya son JSON) o con `kv_to_json(&kv)` (los valores son texto). No concatenes llaves y comillas a mano.
+- `d[k]` provoca un pánico si falta la clave: usa `d.get(k, defecto)` o `k in d`. Con `k: &String`, escribe con `d.put(k, v)`: `d[k] = v` pide una `String`.
+- `kv.clone()` copia los datos: las dos copias son independientes.
 - `Option` (que devuelve `dict_get`) se define en `util.sal`; el preludio de sal no se resuelve desde las apps.
 
 ## Propiedad (errores frecuentes)

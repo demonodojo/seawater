@@ -15,9 +15,7 @@ struct Response
     cookies: List[String]
 
 init Response(status: Int, ctype: &String, body: String) ! alloc
-    h = Kv.new()
-    x = h.set(&"Content-Type", ctype.clone())
-    Response(status, body, h, List.new[String]())
+    Response(status, body, Kv.from({"Content-Type": ctype.clone()}), List.new[String]())
 
 static Response.html(body: String) -> Response ! alloc
     Response.new(200, &"text/html; charset=utf-8", body)
@@ -102,8 +100,7 @@ static Response.status_text(code: Int) -> String
 # Serializa a HTTP/1.1 (Connection: close).
 method Response.wire(&self, head_only: Int) -> String ! alloc
     out = "HTTP/1.1 " + int_to_str(self.status) + " " + Response.status_text(self.status) + "\r\n"
-    for k in self.headers.keys()
-        v = self.headers.get(&k)
+    for k, v in self.headers.d.items()
         out = out + k + ": " + v + "\r\n"
     for c in self.cookies.clone()
         out = out + "Set-Cookie: " + c + "\r\n"

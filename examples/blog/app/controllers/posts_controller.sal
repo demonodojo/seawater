@@ -6,13 +6,13 @@ enum PostsController impl Controller
     Posts
 
 static PostsController.form_ctx(post_json: &String, errors: &Kv, action: &String, verb: &String) -> String ! alloc
-    "{\"post\":" + post_json + ",\"errors\":" + kv_to_json(errors) + ",\"form_action\":" + json_quote(action) + ",\"form_method\":" + json_quote(verb) + "}"
+    json_object(&{post: post_json.clone(), errors: kv_to_json(errors), form_action: json_quote(action), form_method: json_quote(verb)})
 
 static PostsController.index(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rows = Post.all(db)
     if c.wants_json() != 0
         return Response.json(rows)
-    c.render(&"posts/index", &("{\"posts\":" + rows + "}"))
+    c.render(&"posts/index", &json_object(&{posts: rows}))
 
 static PostsController.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rec = Post.find(db, c.param_int(&"id"))
@@ -20,7 +20,7 @@ static PostsController.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
         return Response.not_found()
     if c.wants_json() != 0
         return Response.json(rec.to_json())
-    c.render(&"posts/show", &("{\"post\":" + rec.to_json() + "}"))
+    c.render(&"posts/show", &json_object(&{post: rec.to_json()}))
 
 static PostsController.new(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     c.render(&"posts/new", &PostsController.form_ctx(&"{}", &Kv.new(), &"/posts", &"post"))

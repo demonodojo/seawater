@@ -53,12 +53,13 @@ Si el parcial no existe, la salida incluye `<!-- missing partial ... -->` (no es
 ## Contexto desde el controlador
 
 ```sal
-c.render(&"posts/index", &("{\"posts\":" + rows + "}"))
+c.render(&"posts/index", &json_object(&{posts: rows}))
 ```
 
 - `rows`/`rec.to_json()` ya son JSON del servidor PGWire (`to_jsonb`), así que los tipos se conservan.
-- Construye objetos con `jb_kv`, `jb_obj`, `jb_join` y `json_quote` de `salkit/json.sal`; `kv_to_json`
-  convierte un `Kv` (por ejemplo `errors`) en objeto. Evita concatenar comillas a mano.
+- `json_object(&{clave: valor})` arma el objeto desde un diccionario cuyos valores ya son JSON: pasa los
+  textos por `json_quote` (`salkit/json.sal`) y los `Kv` (por ejemplo `errors`) por `kv_to_json`. No
+  concatenes llaves y comillas a mano.
 - Claves: usa nombres simples (`posts`, `post`, `errors`, `form_action`); se resuelven por ruta con
   puntos.
 - En código sal, cada `{` literal en una cadena se escribe `{{` (el generador lo hace en `{{"key":…}}`).

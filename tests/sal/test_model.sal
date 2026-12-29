@@ -2,6 +2,7 @@ import "../../model.sal"
 import "../../util.sal"
 import "support/assert.sal"
 import "support/tag_model.sal"
+import "support/note_model.sal"
 
 import "reflect/reflect.sal"
 
@@ -14,8 +15,8 @@ struct Item impl Model, Reflect
     name: String
     qty: Int
 
-method Item.rules(&self) -> String ! alloc
-    "name:presence,length=2..10;qty:numeric"
+method Item.rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+    {name: {presence: "true", length: "2..10"}, qty: {numeric: "true"}}
 
 fn main() -> Int ! io, alloc
     f = 0
@@ -64,8 +65,18 @@ fn main() -> Int ! io, alloc
     v = Kv.new()
     x = v.set(&"kind", "z")
     x = v.set(&"price", "1.5")
-    f = f + ck_int(validate_rules(&mut e, &v, &"kind:inclusion=a|b;price:numeric;slug:unique;title:presence"), 2, 30)
+    f = f + ck_int(validate_rules(&mut e, &v, &{kind: {inclusion: "a|b"}, price: {numeric: "true"}, slug: {unique: "true"}, title: {presence: "true"}, nota: {presence: "false"}}), 2, 30)
     f = f + ck_int(e.has(&"slug"), 0, 31)
+
+    # Validaciones con métodos propios (regla `method`).
+    f = f + ck_int(Note(0, "hola", "texto").valid(), 1, 32)
+    f = f + ck_str(Note(0, "spam", "texto").errors().get(&"title"), "parece spam", 33)
+    f = f + ck_str(Note(0, "hola!!", "texto").errors().get(&"title"), "no grites", 34)
+    f = f + ck_str(Note(0, "spam!!", "texto").errors().get(&"title"), "parece spam", 35)
+    f = f + ck_str(Note(0, "hola", "hola").errors().get(&"body"), "repite el título", 36)
+    f = f + ck_str(Note(0, "", "texto").errors().get(&"title"), "no puede estar vacío", 37)
+    # `check` sin redefinir: una regla `method` sin método falla, no pasa en silencio.
+    f = f + ck_str(it.check(&"nada"), "validación desconocida: nada", 38)
 
     j = row_to_kv(&"{\"a\":true,\"b\":null,\"c\":[1,2]}")
     f = f + ck_str(j.get(&"a"), "1", 40)

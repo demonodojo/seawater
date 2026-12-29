@@ -1,0 +1,34 @@
+# Modelo con validaciones propias: las reglas `method` se despachan en `check`.
+import "../../../model.sal"
+import "../../../util.sal"
+import "reflect/reflect.sal"
+
+struct Note impl Model, Reflect
+    id: Int
+    title: String
+    body: String
+
+method Note.rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+    {title: {presence: "true", method: "no_spam|no_shout"}, body: {method: "body_differs"}}
+
+method Note.check(&self, name: &String) -> String ! alloc
+    match name
+        "no_spam" => self.no_spam()
+        "no_shout" => self.no_shout()
+        "body_differs" => self.body_differs()
+        _ => "validación desconocida: " + name
+
+method Note.no_spam(&self) -> String ! alloc
+    if sk_contains(&self.title, &"spam") != 0
+        return "parece spam"
+    ""
+
+method Note.no_shout(&self) -> String ! alloc
+    if sk_contains(&self.title, &"!!") != 0
+        return "no grites"
+    ""
+
+method Note.body_differs(&self) -> String ! alloc
+    if str_eq(&self.title, &self.body) != 0
+        return "repite el título"
+    ""

@@ -25,21 +25,21 @@ import "pgsal/pg.sal"
 import "salkit/json.sal"
 import "reflect/reflect.sal"
 
-# Conexión viva, último error, nº de conexiones y caché de esquema (lista plana: tabla, "col:tipo,...").
+# Conexión viva, último error, nº de conexiones y caché de esquema (tabla -> columna -> tipo).
 struct Db
     conn: PgConn
     err: String
     conns: Int
-    schema: List[String]
+    schema: Dict[String, Kv]
 
 init Db() ! alloc
-    Db(PgConn(0 - 1, ""), "", 0, List.new[String]())
+    Db(PgConn(0 - 1, ""), "", 0, Dict.new[String, Kv]())
 
 # `Db` de una petición: reutiliza el socket del proceso y deja que los resultados, los errores y
 # la caché de esquema vivan en la región de la petición. Solo el fd vuelve al `Db` del proceso
 # (`adopt`); la caché no se hereda para no compartir punteros entre regiones.
 static Db.scoped(base: &Db) -> Db ! alloc
-    Db(PgConn(base.conn.fd, ""), "", base.conns, List.new[String]())
+    Db(PgConn(base.conn.fd, ""), "", base.conns, Dict.new[String, Kv]())
 
 method Db.adopt(&mut self, fd: Int) -> Int ! alloc
     if fd != self.conn.fd
@@ -552,13 +552,13 @@ fn model_create(db: &mut Db, table: &String, attrs: &Kv) -> String ! io, alloc
     cols = ""
     vals = ""
     k = 0
-    for key in attrs.keys()
-        if sw_ident_ok(&key) != 0
+    for key, val in attrs.d.items()
+        if sw_ident_ok(key) != 0
             if k > 0
                 cols = cols + ", "
                 vals = vals + ", "
-            cols = cols + sw_ident(&key)
-            vals = vals + sw_sql_literal(&schema.get(&key), &attrs.get(&key))
+            cols = cols + sw_ident(key)
+            vals = vals + sw_sql_literal(&schema.get(key), val)
             k = k + 1
     ins = ""
     if k == 0
@@ -580,11 +580,11 @@ fn model_update(db: &mut Db, table: &String, id: Int, attrs: &Kv) -> String ! io
         return ""
     sets = ""
     k = 0
-    for key in attrs.keys()
-        if sw_ident_ok(&key) != 0
+    for key, val in attrs.d.items()
+        if sw_ident_ok(key) != 0
             if k > 0
                 sets = sets + ", "
-            sets = sets + sw_ident(&key) + " = " + sw_sql_literal(&schema.get(&key), &attrs.get(&key))
+            sets = sets + sw_ident(key) + " = " + sw_sql_literal(&schema.get(key), val)
             k = k + 1
     if k == 0
         return model_find(db, table, id)
@@ -677,59 +677,44 @@ fn sw_parse_range(spec: &String) -> List[Int] ! alloc
     out.push(b)
     out
 
-# Aplica las reglas "campo:regla,regla;campo:regla" sobre `attrs` (presence, length=a..b, numeric,
-# inclusion=a|b|c). `unique` necesita la base: se ignora aquí (ver validate_unique). Nº de errores.
-fn validate_rules(errors: &mut Kv, attrs: &Kv, rules: &String) -> Int ! alloc
-    segs = sk_split_char(rules, 59)
-    for raw_seg in &segs
-        seg = sk_trim(raw_seg)
-        c = sk_index_of(&seg, &":")
-        if c > 0
-            field = sk_trim(&str_slice(&seg, 0, c))
-            rs = sk_split_char(&str_slice(&seg, c + 1, str_len(&seg)), 44)
-            for raw_r in &rs
-                r = sk_trim(raw_r)
-                eq = sk_index_of(&r, &"=")
-                name = r.clone()
-                arg = ""
-                if eq > 0
-                    name = str_slice(&r, 0, eq)
-                    arg = str_slice(&r, eq + 1, str_len(&r))
-                match name
-                    "presence" =>
-                        x = validate_presence(errors, attrs, &field)
-                    "length" =>
-                        rg = sw_parse_range(&arg)
-                        x = validate_length(errors, attrs, &field, rg.get(0), rg.get(1))
-                    "numeric" =>
-                        if str_len(&attrs.get(&field)) > 0
-                            x = validate_numeric(errors, attrs, &field)
-                    "inclusion" =>
-                        x = validate_inclusion(errors, attrs, &field, &sk_replace_all(&arg, &"|", &","))
-                    _ =>
-                        ()
+# Aplica las reglas `campo -> regla -> argumento` sobre `attrs`:
+#   {title: {presence: "true", length: "3..80"}, price: {numeric: "true"}, kind: {inclusion: "a|b"}}
+# presence, numeric y unique se activan con "true". `method` la aplica `Model.errors` (ver Model.check). `unique` necesita la base: se ignora aquí (ver
+# validate_unique). Nº de errores.
+fn validate_rules(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, Dict[String, String]]) -> Int ! alloc
+    for field, checks in rules.items()
+        for name, arg in checks.items()
+            match name
+                "presence" =>
+                    if str_eq(arg, &"true") != 0
+                        x = validate_presence(errors, attrs, field)
+                "length" =>
+                    rg = sw_parse_range(arg)
+                    x = validate_length(errors, attrs, field, rg.get(0), rg.get(1))
+                "numeric" =>
+                    if str_eq(arg, &"true") != 0
+                        if str_len(&attrs.get(field)) > 0
+                            x = validate_numeric(errors, attrs, field)
+                "inclusion" =>
+                    x = validate_inclusion(errors, attrs, field, &sk_replace_all(arg, &"|", &","))
+                _ =>
+                    ()
     errors.len()
 
 # Las reglas `unique` de `rules` contra la tabla (excluye la fila `id` si es > 0). Nº de errores.
-fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &String, db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
-    segs = sk_split_char(rules, 59)
-    for raw_seg in &segs
-        seg = sk_trim(raw_seg)
-        c = sk_index_of(&seg, &":")
-        if c > 0
-            field = sk_trim(&str_slice(&seg, 0, c))
-            rs = sk_split_char(&str_slice(&seg, c + 1, str_len(&seg)), 44)
-            if sk_sl_contains(&rs, &"unique") != 0
-                v = attrs.get(&field)
-                if str_len(&v) > 0
-                    schema = db_schema(db, table)
-                    lit = sw_sql_literal(&schema.get(&field), &v)
-                    excl = ""
-                    if id > 0
-                        excl = " AND id <> " + int_to_str(id)
-                    sql = "SELECT 1 FROM " + sw_ident(table) + " WHERE " + sw_ident(&field) + " = " + lit + excl + " LIMIT 1"
-                    if str_len(&db_scalar_p(db, &sql, &List.new[String]())) > 0
-                        x = errors.set(&field, "ya existe")
+fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, Dict[String, String]], db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
+    for field, checks in rules.items()
+        if str_eq(&checks.get("unique", ""), &"true") != 0
+            v = attrs.get(field)
+            if str_len(&v) > 0
+                schema = db_schema(db, table)
+                lit = sw_sql_literal(&schema.get(field), &v)
+                excl = ""
+                if id > 0
+                    excl = " AND id <> " + int_to_str(id)
+                sql = "SELECT 1 FROM " + sw_ident(table) + " WHERE " + sw_ident(field) + " = " + lit + excl + " LIMIT 1"
+                if str_len(&db_scalar_p(db, &sql, &List.new[String]())) > 0
+                    x = errors.set(field, "ya existe")
     errors.len()
 
 # El primer mensaje por campo, no vacío => hay errores.
@@ -741,40 +726,24 @@ fn errors_any(errors: &Kv) -> Int
 
 # ---------------------------------------------------------------- esquema y transacciones
 
-fn db_schema_cached(cache: &List[String], table: &String) -> String ! alloc
-    i = 0
-    while i + 1 < cache.len()
-        if str_eq(cache.get(i), table) != 0
-            return cache.get(i + 1).clone()
-        i = i + 2
-    ""
-
 # Columnas de una tabla como Kv `columna -> tipo` (information_schema), con caché en `Db.schema`.
 # En una petición la caché es la del `Db` local (`Db.scoped`), así que muere con la región.
 fn db_schema(db: &mut Db, table: &String) -> Kv ! io, alloc
+    match db.schema.get(table)
+        Some(hit) =>
+            return hit
+        None =>
+            ()
     out = Kv.new()
-    hit = db_schema_cached(&db.schema, table)
-    if str_len(&hit) == 0
-        ps = List.new[String]()
-        x = sk_sl_push(&mut ps, table.clone())
-        r = db_query_p(db, &"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", &ps)
-        if r.is_ok() == 0
-            return out
-        s = ""
-        for i in 0..r.rows()
-            if i > 0
-                s = s + ","
-            s = s + r.get(i, 0) + ":" + r.get(i, 1)
-        db.schema.push(table.clone())
-        db.schema.push(s)
-        hit = db_schema_cached(&db.schema, table)
-    parts = sk_split_char(&hit, 44)
-    for p in &parts
-        c = sk_index_of(p, &":")
-        if c > 0
-            k = str_slice(p, 0, c)
-            v = str_slice(p, c + 1, str_len(p))
-            x2 = out.set(&k, v)
+    ps = List.new[String]()
+    x = sk_sl_push(&mut ps, table.clone())
+    r = db_query_p(db, &"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position", &ps)
+    if r.is_ok() == 0
+        return out
+    for i in 0..r.rows()
+        x2 = out.set(&r.get(i, 0), r.get(i, 1))
+    if out.len() > 0
+        db.schema.put(table, out.clone())
     out
 
 fn db_begin(db: &mut Db) -> String ! io, alloc
@@ -829,15 +798,14 @@ fn model_json(id: Int, attrs: &Kv, numeric: &String) -> String ! alloc
     nums = sk_split_char(numeric, 44)
     parts = List.new[String]()
     parts.push(jb_kv(&"id", &int_to_str(id)))
-    for k in attrs.keys()
-        v = attrs.get(&k)
-        if sk_sl_contains(&nums, &k) != 0
-            if sw_is_number(&v) != 0
-                parts.push(jb_kv(&k, &v))
+    for k, v in attrs.d.items()
+        if sk_sl_contains(&nums, k) != 0
+            if sw_is_number(v) != 0
+                parts.push(jb_kv(k, v))
             else
-                parts.push(jb_kv(&k, &"null"))
+                parts.push(jb_kv(k, &"null"))
         else
-            parts.push(jb_kv(&k, &json_quote(&v)))
+            parts.push(jb_kv(k, &json_quote(v)))
     jb_obj(&jb_join(&parts))
 
 # ---------------------------------------------------------------- columnas por reflexión
@@ -964,7 +932,8 @@ fn sw_digit_at(s: &String, i: Int, n: Int) -> Int
 #       title: String
 #       votes: Int
 #
-#   method Post.rules(&self) -> String ! alloc    "title:presence,length=3..80"   # opcional
+#   method Post.rules(&self) -> Dict[String, Dict[String, String]] ! alloc   # opcional
+#       {title: {presence: "true", length: "3..80"}}
 #
 #   p = Post.build(&attrs)        # desde un kv (un formulario); la columna que falta queda a cero
 #   p.valid()  p.errors()  saved = p.save(db)  p.destroy(db)  p.to_json()
@@ -979,7 +948,9 @@ fn sw_digit_at(s: &String, i: Int, n: Int) -> Int
 #   table            el nombre del tipo en minúsculas y en plural (`Post` -> "posts")
 #   id               la columna `id` (0 si no está guardado)
 #   attrs            columnas a guardar como texto, sin id
-#   rules            reglas de validación (formato de validate_rules); "" por defecto
+#   rules            reglas de validación, campo -> regla -> argumento (ver validate_rules); ninguna por defecto
+#   check(name)      ejecuta la validación propia `name`, de una regla {method: "name"} (o "a|b"): ""
+#                    si es válida, o el mensaje. Se redefine con un `match name` que llama a los métodos
 #   errors / valid   validan `rules` sin base de datos; errors_db / valid_db añaden las reglas `unique`
 #   build(attrs)     un valor desde un kv (incluido "id", si viene)
 #   from_row(row)    un valor desde una fila JSON '{...}'
@@ -1014,8 +985,8 @@ protocol Model
                 kv.set(&f.name, model_value_text(&self.get_field(&f.name)))
         kv
 
-    method rules(&self) -> String ! alloc
-        ""
+    method rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+        Dict.new[String, Dict[String, String]]()
 
     method persisted(&self) -> Int ! alloc
         if self.id() > 0
@@ -1025,8 +996,20 @@ protocol Model
 
     method errors(&self) -> Kv ! alloc
         e = Kv.new()
-        validate_rules(&mut e, &self.attrs(), &self.rules())
+        rs = self.rules()
+        validate_rules(&mut e, &self.attrs(), &rs)
+        for field, checks in rs.items()
+            names = sk_split_char(&checks.get("method", ""), 124)
+            for raw in &names
+                name = sk_trim(raw)
+                if name.len() > 0 && e.has(field) == 0
+                    msg = self.check(&name)
+                    if msg.len() > 0
+                        e.set(field, msg)
         e
+
+    method check(&self, name: &String) -> String ! alloc
+        "validación desconocida: " + name
 
     method valid(&self) -> Int ! alloc
         if self.errors().len() == 0

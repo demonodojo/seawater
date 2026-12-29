@@ -44,6 +44,7 @@ si la acción no existe. Convierte las acciones en métodos estáticos, por ejem
 | `record.sal` | ORM dinámico: `Query.from(t).where(..).select(..).join(..).group(..).order(..).limit(..).all(db)` y `Record` (`find`, `save`, `changed`, `validates`, `has_many`, `belongs_to`) |
 | `arel.sal` | expresiones de consulta componibles (estilo Arel): `Arel.eq/gt/like/one_of/in_list/not_in/between`, `Arel.is_null/raw/raw_col/cols/col_cmp/frag`, `Arel.always/never`, `Arel.and/or/not/all/any`; se añaden con `Query.where_arel`/`or_where_arel`/`having_arel` |
 | `migrate.sal` | `db_migrate`, `db_rollback` con `schema_migrations` |
+| `util.sal` | `Kv` (mapa de cadenas sobre `Dict`: `Kv.from({title: "Hola"})`, `for k, v in kv.d.items()`), `json_object`, `kv_to_json`, URL y HTML |
 | `session.sal` | cookie firmada HMAC-SHA-256, flash, token CSRF |
 | `app.sal` / `server.sal` | pipeline (404/405, estáticos, CSRF, log) y servidor `Server.run(App.site())` |
 
@@ -120,8 +121,8 @@ struct Post impl Model, Reflect
     price: Float
     published: Bool
 
-method Post.rules(&self) -> String ! alloc      # opcional; mismo formato que Record.validates
-    "title:presence,length=3..80"
+method Post.rules(&self) -> Dict[String, Dict[String, String]] ! alloc      # opcional; igual que en Record.validates
+    {title: {presence: "true", length: "3..80"}}
 ```
 
 ```sal
@@ -130,9 +131,28 @@ p.valid()  p.errors()  saved = p.save(db)  p.destroy(db)  p.to_json()
 Post.find(db, 7)  Post.all(db)  Post.list(db, &"title")  Post.from_row(&row)  Post.default()
 ```
 
+Una regla `method` valida con un método del modelo, que devuelve `""` o el mensaje de error. `check`
+elige el método por su nombre (sal no guarda funciones en un diccionario); con `"a|b"` se prueban en
+orden hasta el primer error del campo:
+
+```sal
+method Post.rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+    {title: {presence: "true", method: "sin_spam"}}
+
+method Post.check(&self, name: &String) -> String ! alloc
+    match name
+        "sin_spam" => self.sin_spam()
+        _ => "validación desconocida: " + name
+
+method Post.sin_spam(&self) -> String ! alloc
+    if sk_contains(&self.title, &"spam") != 0
+        return "parece spam"
+    ""
+```
+
 Columnas `Int`, `Float`, `Bool` y `String`; `id: Int` es la clave. La tabla es el nombre del tipo en
 minúsculas y en plural (`Post` → `posts`). `to_json` escribe cada columna con su tipo JSON. Todo método
-provisto (`table`, `id`, `attrs`, `persisted`, `errors`, `valid`, `errors_db`/`valid_db` con `unique`,
+provisto (`table`, `id`, `attrs`, `persisted`, `errors`, `check`, `valid`, `errors_db`/`valid_db` con `unique`,
 `save`, `destroy`, `to_json`) se puede redefinir con la misma firma; `build`, `from_row`, `find`, `all` y
 `list` son `static` del protocolo. `seawater generate model` genera este esqueleto. Cada modelo en su propio
 módulo (`app/models/x.sal`): sal aún no admite dos tipos del mismo módulo que implementen un protocolo con
@@ -157,7 +177,7 @@ Query.from(&"posts").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id
 Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
 Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.id")).select(&"posts.id, p.title").all(&mut db)
 p = Record.build(&"posts", &c.permit(&"post", &"title,body"))
-x = p.validates(&"title:presence,length=3..80;slug:unique")
+x = p.validates(&{title: {presence: "true", length: "3..80"}, slug: {unique: "true"}})
 if p.save(&mut db) == 0
     ...                       # p.errors() o db_last_error(&db)
 p = Record.find(&mut db, &"posts", 7)

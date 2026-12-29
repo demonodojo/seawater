@@ -134,13 +134,13 @@ enum ${T^}Controller impl Controller
     ${T^}
 
 static ${T^}Controller.form_ctx(rec_json: &String, errors: &Kv, action: &String, verb: &String) -> String ! alloc
-    "{\"$M\":" + rec_json.clone() + ",\"errors\":" + kv_to_json(errors) + ",\"form_action\":" + json_quote(action) + ",\"form_method\":" + json_quote(verb) + "}"
+    json_object(&{"$M": rec_json.clone(), errors: kv_to_json(errors), form_action: json_quote(action), form_method: json_quote(verb)})
 
 static ${T^}Controller.index(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rows = $C.all(db)
     if c.wants_json() != 0
         return Response.json(rows)
-    c.render(&"$T/index", &("{\"$T\":" + rows + "}"))
+    c.render(&"$T/index", &json_object(&{"$T": rows}))
 
 static ${T^}Controller.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     rec = $C.find(db, c.param_int(&"id"))
@@ -148,7 +148,7 @@ static ${T^}Controller.show(c: &Ctx, db: &mut Db) -> Response ! io, alloc
         return Response.not_found()
     if c.wants_json() != 0
         return Response.json(rec.to_json())
-    c.render(&"$T/show", &("{\"$M\":" + rec.to_json() + "}"))
+    c.render(&"$T/show", &json_object(&{"$M": rec.to_json()}))
 
 static ${T^}Controller.new(c: &Ctx, db: &mut Db) -> Response ! io, alloc
     c.render(&"$T/new", &${T^}Controller.form_ctx(&$C.default().to_json(), &Kv.new(), &"/$T", &"post"))
@@ -248,7 +248,7 @@ TPL
         for spec in "$@"; do
           f=${spec%%:*}; t=${spec#*:}; [[ $spec == *:* ]] || t=string
           case "$t" in
-            string|text) sql=text; st=String; rule="$f:presence" ;;
+            string|text) sql=text; st=String; rule="\"$f\": {\"presence\": \"true\"}" ;;
             integer) sql=bigint; st=Int; rule="" ;;
             boolean) sql=boolean; st=Bool; rule="" ;;
             float) sql="double precision"; st=Float; rule="" ;;
@@ -258,7 +258,7 @@ TPL
 "
           fields="$fields    $f: $st
 "
-          [[ -n $rule ]] && rules="${rules:+$rules;}$rule"
+          [[ -n $rule ]] && rules="${rules:+$rules, }$rule"
         done
         cat > db/migrate/${num}_create_${table}.sql <<SQL
 CREATE TABLE $table (
@@ -279,8 +279,8 @@ import "reflect/reflect.sal"
 struct $cls impl Model, Reflect
     id: Int
 $fields
-method $cls.rules(&self) -> String ! alloc
-    "$rules"
+method $cls.rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+    {$rules}
 SAL
         echo "creado app/models/$low.sal y db/migrate/${num}_create_${table}.sql" ;;
       *) echo "tipo no soportado: $kind" >&2; exit 1 ;;

@@ -50,14 +50,7 @@ fn main() -> Int ! io, alloc
 
     # Tipado por esquema: igual que where/where_op, cada valor se escribe como literal de su columna;
     # los de `raw` se conservan parametrizados (renumerados tras la composición).
-    schema = Kv.new()
-    x = schema.set(&"id", "bigint")
-    x = schema.set(&"published", "boolean")
-    x = schema.set(&"title", "text")
-    x = schema.set(&"views", "bigint")
-    x = schema.set(&"g", "bigint")
-    x = schema.set(&"active", "boolean")
-    x = schema.set(&"c", "bigint")
+    schema = Kv.from({id: "bigint", published: "boolean", title: "text", views: "bigint", g: "bigint", active: "boolean", c: "bigint"})
     mixed = List.new[Arel]()
     mixed.push(Arel.eq(&"published", &"true"))
     mixed.push(Arel.gt(&"views", &"10"))
