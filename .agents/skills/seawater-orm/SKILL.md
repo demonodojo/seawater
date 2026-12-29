@@ -161,15 +161,15 @@ q = Query.from(&"posts").where_in_query(&"user_id", &activos).count(&mut db)
 
 ```sal
 r = Record.build(&"posts", &c.permit(&"post", &"title,body"))
-x = r.validates(&{title: "presence,length=3..80", slug: "unique", price: "numeric", kind: "inclusion=a|b"})
+x = r.validates(&{title: {presence: "true", length: "3..80"}, slug: {unique: "true"}, price: {numeric: "true"}, kind: {inclusion: "a|b"}})
 ok = r.save(&mut db)             # Int 1/0; valida, INSERT o UPDATE solo de lo cambiado
 if ok == 0
     errs = r.errors()            # Kv campo -> mensaje; o db_last_error(&db)
 ```
 
-- `validates` sustituye la lista de reglas. Es un diccionario campo -> reglas, con `,` entre reglas y `=` para
-  el argumento. Reglas: `presence`, `length=min..max`, `numeric` (solo si hay valor), `inclusion=a|b`,
-  `unique` (consulta la tabla; requiere `valid_db`/`save`, no `valid`).
+- `validates` sustituye la lista de reglas. Es un diccionario campo -> regla -> argumento (siempre texto).
+  Reglas: `presence: "true"`, `length: "min..max"`, `numeric: "true"` (solo si hay valor), `inclusion: "a|b"`,
+  `unique: "true"` (consulta la tabla; requiere `valid_db`/`save`, no `valid`).
 - `Record.find(&mut db, &tabla, id)` / `find_by(&mut db, &tabla, &col, &val)` devuelven un `Record`
   con `persisted() == 0` si no existe.
 - `set(&mut self, &col, val)`, `get(&"col")`, `get_int(&"col")`, `assign(&kv)`, `changed()` (columnas

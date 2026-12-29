@@ -15,5 +15,5 @@ struct Post impl Model, Reflect
     title: String
     body: String
 
-method Post.rules(&self) -> Dict[String, String] ! alloc
-    {title: "presence,length=3..80", body: "presence"}
+method Post.rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+    {title: {presence: "true", length: "3..80"}, body: {presence: "true"}}

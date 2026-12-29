@@ -677,39 +677,34 @@ fn sw_parse_range(spec: &String) -> List[Int] ! alloc
     out.push(b)
     out
 
-# Aplica las reglas `campo -> "regla,regla"` sobre `attrs` (presence, length=a..b, numeric,
-# inclusion=a|b|c): `{title: "presence,length=3..80", kind: "inclusion=a|b"}`. `unique` necesita la
-# base: se ignora aquí (ver validate_unique). Nº de errores.
-fn validate_rules(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, String]) -> Int ! alloc
-    for field, spec in rules.items()
-        rs = sk_split_char(spec, 44)
-        for raw_r in &rs
-            r = sk_trim(raw_r)
-            eq = sk_index_of(&r, &"=")
-            name = r.clone()
-            arg = ""
-            if eq > 0
-                name = str_slice(&r, 0, eq)
-                arg = str_slice(&r, eq + 1, str_len(&r))
+# Aplica las reglas `campo -> regla -> argumento` sobre `attrs`:
+#   {title: {presence: "true", length: "3..80"}, price: {numeric: "true"}, kind: {inclusion: "a|b"}}
+# presence, numeric y unique se activan con "true". `unique` necesita la base: se ignora aquí (ver
+# validate_unique). Nº de errores.
+fn validate_rules(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, Dict[String, String]]) -> Int ! alloc
+    for field, checks in rules.items()
+        for name, arg in checks.items()
             match name
                 "presence" =>
-                    x = validate_presence(errors, attrs, field)
+                    if str_eq(arg, &"true") != 0
+                        x = validate_presence(errors, attrs, field)
                 "length" =>
-                    rg = sw_parse_range(&arg)
+                    rg = sw_parse_range(arg)
                     x = validate_length(errors, attrs, field, rg.get(0), rg.get(1))
                 "numeric" =>
-                    if str_len(&attrs.get(field)) > 0
-                        x = validate_numeric(errors, attrs, field)
+                    if str_eq(arg, &"true") != 0
+                        if str_len(&attrs.get(field)) > 0
+                            x = validate_numeric(errors, attrs, field)
                 "inclusion" =>
-                    x = validate_inclusion(errors, attrs, field, &sk_replace_all(&arg, &"|", &","))
+                    x = validate_inclusion(errors, attrs, field, &sk_replace_all(arg, &"|", &","))
                 _ =>
                     ()
     errors.len()
 
 # Las reglas `unique` de `rules` contra la tabla (excluye la fila `id` si es > 0). Nº de errores.
-fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, String], db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
-    for field, spec in rules.items()
-        if sw_has_rule(spec, &"unique") != 0
+fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, Dict[String, String]], db: &mut Db, table: &String, id: Int) -> Int ! io, alloc
+    for field, checks in rules.items()
+        if str_eq(&checks.get("unique", ""), &"true") != 0
             v = attrs.get(field)
             if str_len(&v) > 0
                 schema = db_schema(db, table)
@@ -721,14 +716,6 @@ fn validate_unique(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, String], db
                 if str_len(&db_scalar_p(db, &sql, &List.new[String]())) > 0
                     x = errors.set(field, "ya existe")
     errors.len()
-
-# ¿Está la regla `name` (sin argumento) en "regla,regla"?
-fn sw_has_rule(spec: &String, name: &String) -> Int ! alloc
-    rs = sk_split_char(spec, 44)
-    for r in &rs
-        if str_eq(&sk_trim(r), name) != 0
-            return 1
-    0
 
 # El primer mensaje por campo, no vacío => hay errores.
 fn errors_any(errors: &Kv) -> Int
@@ -945,7 +932,8 @@ fn sw_digit_at(s: &String, i: Int, n: Int) -> Int
 #       title: String
 #       votes: Int
 #
-#   method Post.rules(&self) -> Dict[String, String] ! alloc    {title: "presence,length=3..80"}   # opcional
+#   method Post.rules(&self) -> Dict[String, Dict[String, String]] ! alloc   # opcional
+#       {title: {presence: "true", length: "3..80"}}
 #
 #   p = Post.build(&attrs)        # desde un kv (un formulario); la columna que falta queda a cero
 #   p.valid()  p.errors()  saved = p.save(db)  p.destroy(db)  p.to_json()
@@ -960,7 +948,7 @@ fn sw_digit_at(s: &String, i: Int, n: Int) -> Int
 #   table            el nombre del tipo en minúsculas y en plural (`Post` -> "posts")
 #   id               la columna `id` (0 si no está guardado)
 #   attrs            columnas a guardar como texto, sin id
-#   rules            reglas de validación, campo -> "regla,regla" (ver validate_rules); ninguna por defecto
+#   rules            reglas de validación, campo -> regla -> argumento (ver validate_rules); ninguna por defecto
 #   errors / valid   validan `rules` sin base de datos; errors_db / valid_db añaden las reglas `unique`
 #   build(attrs)     un valor desde un kv (incluido "id", si viene)
 #   from_row(row)    un valor desde una fila JSON '{...}'
@@ -995,8 +983,8 @@ protocol Model
                 kv.set(&f.name, model_value_text(&self.get_field(&f.name)))
         kv
 
-    method rules(&self) -> Dict[String, String] ! alloc
-        Dict.new[String, String]()
+    method rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+        Dict.new[String, Dict[String, String]]()
 
     method persisted(&self) -> Int ! alloc
         if self.id() > 0

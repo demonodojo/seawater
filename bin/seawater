@@ -248,7 +248,7 @@ TPL
         for spec in "$@"; do
           f=${spec%%:*}; t=${spec#*:}; [[ $spec == *:* ]] || t=string
           case "$t" in
-            string|text) sql=text; st=String; rule="\"$f\": \"presence\"" ;;
+            string|text) sql=text; st=String; rule="\"$f\": {\"presence\": \"true\"}" ;;
             integer) sql=bigint; st=Int; rule="" ;;
             boolean) sql=boolean; st=Bool; rule="" ;;
             float) sql="double precision"; st=Float; rule="" ;;
@@ -279,7 +279,7 @@ import "reflect/reflect.sal"
 struct $cls impl Model, Reflect
     id: Int
 $fields
-method $cls.rules(&self) -> Dict[String, String] ! alloc
+method $cls.rules(&self) -> Dict[String, Dict[String, String]] ! alloc
     {$rules}
 SAL
         echo "creado app/models/$low.sal y db/migrate/${num}_create_${table}.sql" ;;

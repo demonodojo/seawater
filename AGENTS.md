@@ -48,7 +48,7 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - Un modelo tipado implementa `Model[T]` (`model.sal`): escribe `table`, `id`, `attrs`, `build` (y si quiere `rules`, `numeric_fields`); el resto lo da el protocolo. No copies `save`/`valid`/`to_json` entre modelos: si falta algo común, añádelo como método provisto del protocolo.
 - Un método provisto y un `static` del mismo nombre chocan (`Tipo__nombre`): por eso el protocolo usa `load`/`list` y el modelo expone `static T.find`/`T.all`.
 - Límites actuales de sal: no se admiten comentarios dentro del cuerpo de un `protocol` (E_PARSE); dos tipos del mismo módulo con el mismo protocolo con métodos provistos dan E_TYPE ("expected &B, found &A"): un modelo por módulo.
-- Las validaciones son un diccionario campo -> reglas (`{title: "presence,length=3..80", slug: "unique"}`) y van por `validate_rules` / `validate_unique` (las comparte `Record`).
+- Las validaciones son un diccionario campo -> regla -> argumento (`{title: {presence: "true", length: "3..80"}, slug: {unique: "true"}}`) y van por `validate_rules` / `validate_unique` (las comparte `Record`).
 
 ## Consultas
 

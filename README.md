@@ -121,8 +121,8 @@ struct Post impl Model, Reflect
     price: Float
     published: Bool
 
-method Post.rules(&self) -> Dict[String, String] ! alloc      # opcional; igual que en Record.validates
-    {title: "presence,length=3..80"}
+method Post.rules(&self) -> Dict[String, Dict[String, String]] ! alloc      # opcional; igual que en Record.validates
+    {title: {presence: "true", length: "3..80"}}
 ```
 
 ```sal
@@ -158,7 +158,7 @@ Query.from(&"posts").left_join(&"users", &Arel.cols(&"posts.user_id", &"users.id
 Query.from(&"posts").select(&"published, count(*)").group(&"published").all(&mut db)
 Query.from(&"posts").join_as(&"posts", &"p", &Arel.cols(&"posts.parent_id", &"p.id")).select(&"posts.id, p.title").all(&mut db)
 p = Record.build(&"posts", &c.permit(&"post", &"title,body"))
-x = p.validates(&{title: "presence,length=3..80", slug: "unique"})
+x = p.validates(&{title: {presence: "true", length: "3..80"}, slug: {unique: "true"}})
 if p.save(&mut db) == 0
     ...                       # p.errors() o db_last_error(&db)
 p = Record.find(&mut db, &"posts", 7)
