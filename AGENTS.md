@@ -49,6 +49,7 @@ Guía para agentes que trabajan en seawater (framework web en [sal](../sal)).
 - Un método provisto y un `static` del mismo nombre chocan (`Tipo__nombre`): por eso el protocolo usa `load`/`list` y el modelo expone `static T.find`/`T.all`.
 - Límites actuales de sal: no se admiten comentarios dentro del cuerpo de un `protocol` (E_PARSE); dos tipos del mismo módulo con el mismo protocolo con métodos provistos dan E_TYPE ("expected &B, found &A"): un modelo por módulo.
 - Las validaciones son un diccionario campo -> regla -> argumento (`{title: {presence: "true", length: "3..80"}, slug: {unique: "true"}}`) y van por `validate_rules` / `validate_unique` (las comparte `Record`).
+- Una validación propia es una regla `{method: "nombre"}`: redefine `check(&self, name)` con un `match name` que llame al método, que devuelve `""` o el mensaje. Solo en modelos tipados: `Record` ignora `method`.
 
 ## Consultas
 

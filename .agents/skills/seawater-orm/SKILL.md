@@ -170,6 +170,7 @@ if ok == 0
 - `validates` sustituye la lista de reglas. Es un diccionario campo -> regla -> argumento (siempre texto).
   Reglas: `presence: "true"`, `length: "min..max"`, `numeric: "true"` (solo si hay valor), `inclusion: "a|b"`,
   `unique: "true"` (consulta la tabla; requiere `valid_db`/`save`, no `valid`).
+  `method: "nombre"` llama a `check` y solo vale en modelos tipados (`Model`); `Record` la ignora.
 - `Record.find(&mut db, &tabla, id)` / `find_by(&mut db, &tabla, &col, &val)` devuelven un `Record`
   con `persisted() == 0` si no existe.
 - `set(&mut self, &col, val)`, `get(&"col")`, `get_int(&"col")`, `assign(&kv)`, `changed()` (columnas

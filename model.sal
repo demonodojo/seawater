@@ -679,7 +679,7 @@ fn sw_parse_range(spec: &String) -> List[Int] ! alloc
 
 # Aplica las reglas `campo -> regla -> argumento` sobre `attrs`:
 #   {title: {presence: "true", length: "3..80"}, price: {numeric: "true"}, kind: {inclusion: "a|b"}}
-# presence, numeric y unique se activan con "true". `unique` necesita la base: se ignora aquí (ver
+# presence, numeric y unique se activan con "true". `method` la aplica `Model.errors` (ver Model.check). `unique` necesita la base: se ignora aquí (ver
 # validate_unique). Nº de errores.
 fn validate_rules(errors: &mut Kv, attrs: &Kv, rules: &Dict[String, Dict[String, String]]) -> Int ! alloc
     for field, checks in rules.items()
@@ -949,6 +949,8 @@ fn sw_digit_at(s: &String, i: Int, n: Int) -> Int
 #   id               la columna `id` (0 si no está guardado)
 #   attrs            columnas a guardar como texto, sin id
 #   rules            reglas de validación, campo -> regla -> argumento (ver validate_rules); ninguna por defecto
+#   check(name)      ejecuta la validación propia `name`, de una regla {method: "name"} (o "a|b"): ""
+#                    si es válida, o el mensaje. Se redefine con un `match name` que llama a los métodos
 #   errors / valid   validan `rules` sin base de datos; errors_db / valid_db añaden las reglas `unique`
 #   build(attrs)     un valor desde un kv (incluido "id", si viene)
 #   from_row(row)    un valor desde una fila JSON '{...}'
@@ -994,8 +996,20 @@ protocol Model
 
     method errors(&self) -> Kv ! alloc
         e = Kv.new()
-        validate_rules(&mut e, &self.attrs(), &self.rules())
+        rs = self.rules()
+        validate_rules(&mut e, &self.attrs(), &rs)
+        for field, checks in rs.items()
+            names = sk_split_char(&checks.get("method", ""), 124)
+            for raw in &names
+                name = sk_trim(raw)
+                if name.len() > 0 && e.has(field) == 0
+                    msg = self.check(&name)
+                    if msg.len() > 0
+                        e.set(field, msg)
         e
+
+    method check(&self, name: &String) -> String ! alloc
+        "validación desconocida: " + name
 
     method valid(&self) -> Int ! alloc
         if self.errors().len() == 0

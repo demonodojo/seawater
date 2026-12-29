@@ -131,9 +131,28 @@ p.valid()  p.errors()  saved = p.save(db)  p.destroy(db)  p.to_json()
 Post.find(db, 7)  Post.all(db)  Post.list(db, &"title")  Post.from_row(&row)  Post.default()
 ```
 
+Una regla `method` valida con un método del modelo, que devuelve `""` o el mensaje de error. `check`
+elige el método por su nombre (sal no guarda funciones en un diccionario); con `"a|b"` se prueban en
+orden hasta el primer error del campo:
+
+```sal
+method Post.rules(&self) -> Dict[String, Dict[String, String]] ! alloc
+    {title: {presence: "true", method: "sin_spam"}}
+
+method Post.check(&self, name: &String) -> String ! alloc
+    match name
+        "sin_spam" => self.sin_spam()
+        _ => "validación desconocida: " + name
+
+method Post.sin_spam(&self) -> String ! alloc
+    if sk_contains(&self.title, &"spam") != 0
+        return "parece spam"
+    ""
+```
+
 Columnas `Int`, `Float`, `Bool` y `String`; `id: Int` es la clave. La tabla es el nombre del tipo en
 minúsculas y en plural (`Post` → `posts`). `to_json` escribe cada columna con su tipo JSON. Todo método
-provisto (`table`, `id`, `attrs`, `persisted`, `errors`, `valid`, `errors_db`/`valid_db` con `unique`,
+provisto (`table`, `id`, `attrs`, `persisted`, `errors`, `check`, `valid`, `errors_db`/`valid_db` con `unique`,
 `save`, `destroy`, `to_json`) se puede redefinir con la misma firma; `build`, `from_row`, `find`, `all` y
 `list` son `static` del protocolo. `seawater generate model` genera este esqueleto. Cada modelo en su propio
 módulo (`app/models/x.sal`): sal aún no admite dos tipos del mismo módulo que implementen un protocolo con
