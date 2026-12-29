@@ -42,7 +42,7 @@ fn sw_env() -> Symbol ! io, alloc
         _ => :development
 
 static Server.load_secret() -> String ! io, alloc
-    s = getenv("SECRET_KEY_BASE")
+    s = getenv(&"SECRET_KEY_BASE")
     if str_len(&s) == 0
         return "seawater-insecure-development-secret-change-me"
     s
@@ -180,7 +180,7 @@ static Server.serve(site: any[Application], port: Int) -> Int ! io, alloc
     if conc < 1
         conc = 1
     if sw_env() == :production
-        if str_len(&getenv("SECRET_KEY_BASE")) == 0
+        if str_len(&getenv(&"SECRET_KEY_BASE")) == 0
             x = Fd.new(2).write_str(&"SECRET_KEY_BASE es obligatoria en producción\n")
             return 1
     listener = Fd.new(tcp_listen(port))

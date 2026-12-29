@@ -111,7 +111,7 @@ fn db_parse_url(url: &String) -> Kv ! alloc
 
 # Conecta según el entorno. Devuelve la conexión (comprobar con pg_conn_ok).
 fn db_connect_env() -> PgConn ! io, alloc
-    u = db_parse_url(&getenv("DATABASE_URL"))
+    u = db_parse_url(&getenv(&"DATABASE_URL"))
     host = u.get_or(&"host", &env_or(&"DB_HOST", &"127.0.0.1"))
     port = sk_parse_int(&u.get_or(&"port", &env_or(&"DB_PORT", &"8812")))
     user = u.get_or(&"user", &env_or(&"DB_USER", &"admin"))

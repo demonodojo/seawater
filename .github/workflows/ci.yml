@@ -35,11 +35,11 @@ jobs:
           path: seawater
           persist-credentials: false
 
-      - name: Checkout SAL v0.9.1
+      - name: Checkout SAL v0.10.1
         uses: actions/checkout@v4
         with:
           repository: demonodojo/sal
-          ref: 7734fe600acf19b59d6a21be9d771c43b8923632
+          ref: eadd5c344bf722bb2ce389d44947da6d229bf848
           path: sal
           persist-credentials: false
 
