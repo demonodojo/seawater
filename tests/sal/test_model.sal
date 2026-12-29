@@ -14,8 +14,8 @@ struct Item impl Model, Reflect
     name: String
     qty: Int
 
-method Item.rules(&self) -> String ! alloc
-    "name:presence,length=2..10;qty:numeric"
+method Item.rules(&self) -> Dict[String, String] ! alloc
+    {name: "presence,length=2..10", qty: "numeric"}
 
 fn main() -> Int ! io, alloc
     f = 0
@@ -64,7 +64,7 @@ fn main() -> Int ! io, alloc
     v = Kv.new()
     x = v.set(&"kind", "z")
     x = v.set(&"price", "1.5")
-    f = f + ck_int(validate_rules(&mut e, &v, &"kind:inclusion=a|b;price:numeric;slug:unique;title:presence"), 2, 30)
+    f = f + ck_int(validate_rules(&mut e, &v, &{kind: "inclusion=a|b", price: "numeric", slug: "unique", title: "presence"}), 2, 30)
     f = f + ck_int(e.has(&"slug"), 0, 31)
 
     j = row_to_kv(&"{\"a\":true,\"b\":null,\"c\":[1,2]}")

@@ -248,7 +248,7 @@ TPL
         for spec in "$@"; do
           f=${spec%%:*}; t=${spec#*:}; [[ $spec == *:* ]] || t=string
           case "$t" in
-            string|text) sql=text; st=String; rule="$f:presence" ;;
+            string|text) sql=text; st=String; rule="\"$f\": \"presence\"" ;;
             integer) sql=bigint; st=Int; rule="" ;;
             boolean) sql=boolean; st=Bool; rule="" ;;
             float) sql="double precision"; st=Float; rule="" ;;
@@ -258,7 +258,7 @@ TPL
 "
           fields="$fields    $f: $st
 "
-          [[ -n $rule ]] && rules="${rules:+$rules;}$rule"
+          [[ -n $rule ]] && rules="${rules:+$rules, }$rule"
         done
         cat > db/migrate/${num}_create_${table}.sql <<SQL
 CREATE TABLE $table (
@@ -279,8 +279,8 @@ import "reflect/reflect.sal"
 struct $cls impl Model, Reflect
     id: Int
 $fields
-method $cls.rules(&self) -> String ! alloc
-    "$rules"
+method $cls.rules(&self) -> Dict[String, String] ! alloc
+    {$rules}
 SAL
         echo "creado app/models/$low.sal y db/migrate/${num}_create_${table}.sql" ;;
       *) echo "tipo no soportado: $kind" >&2; exit 1 ;;

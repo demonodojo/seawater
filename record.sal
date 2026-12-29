@@ -11,7 +11,7 @@
 #   Query.from("posts").with_many("comments", "post_id", "comments").all(&mut db)             # sin N+1
 #
 #   p = Record.build("posts", attrs)          # attrs: kv (p. ej. c.permit(...))
-#   x = p.validates("title:presence,length=3..80;price:numeric;slug:unique")
+#   x = p.validates(&{title: "presence,length=3..80", price: "numeric", slug: "unique"})
 #   if p.save(&mut db) == 0 ...               # p.errors() (kv) o db_last_error(&db)
 #   p = Record.find(&mut db, "posts", 7)      # p.persisted() == 0 si no existe
 #   x = p.set("title", "Nuevo")  p.changed()  p.save(&mut db)   # UPDATE solo de lo cambiado (+ updated_at)
@@ -720,10 +720,10 @@ struct Record
     orig: Kv
     errs: Kv
     raw_json: String
-    rules: String
+    rules: Dict[String, String]
 
 init Record(table: &String) ! alloc
-    Record(table.clone(), Kv.new(), Kv.new(), Kv.new(), "", "")
+    Record(table.clone(), Kv.new(), Kv.new(), Kv.new(), "", Dict.new[String, String]())
 
 static Record.build(table: &String, attrs: &Kv) -> Record ! alloc
     r = Record.new(table)
@@ -773,9 +773,9 @@ method Record.persisted(&self) -> Int
 method Record.errors(&self) -> Kv ! alloc
     self.errs.clone()
 
-# Reglas: "campo:regla,regla;campo:regla" con presence, length=a..b, numeric, inclusion=a|b|c, unique.
-method Record.validates(&mut self, rules: &String) -> Int ! alloc
-    self.rules = rules.clone()
+# Reglas: `campo -> "regla,regla"`, p. ej. {title: "presence,length=3..80"}, con presence, length=a..b, numeric, inclusion=a|b|c, unique.
+method Record.validates(&mut self, rules: &Dict[String, String]) -> Int ! alloc
+    self.rules = rules.copy()
     0
 
 method Record.raw_json(&self) -> String ! alloc

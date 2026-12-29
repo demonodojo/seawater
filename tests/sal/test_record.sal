@@ -44,7 +44,7 @@ fn main() -> Int ! io, alloc
     x = attrs.set(&"price", "x")
     x = attrs.set(&"kind", "z")
     r = Record.build(&"posts", &attrs)
-    x = r.validates(&"title:presence,length=3..10;price:numeric;kind:inclusion=a|b;body:presence")
+    x = r.validates(&{title: "presence,length=3..10", price: "numeric", kind: "inclusion=a|b", body: "presence"})
     f = f + ck_int(r.persisted(), 0, 20)
     f = f + ck_int(r.valid(), 0, 21)
     f = f + ck_int(r.errors().len(), 4, 22)

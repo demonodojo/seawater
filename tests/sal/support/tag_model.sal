@@ -2,7 +2,7 @@ import "../../../model.sal"
 import "../../../util.sal"
 import "reflect/reflect.sal"
 
-# Sin escribir nada: la tabla, las columnas, rules "" y to_json salen del protocolo y de la reflexión.
+# Sin escribir nada: la tabla, las columnas, rules vacías y to_json salen del protocolo y de la reflexión.
 struct Tag impl Model, Reflect
     id: Int
     label: String
